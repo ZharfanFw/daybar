@@ -1,20 +1,17 @@
 --!nonstrict
 -- Two-column panel UI for Noctalia v5 pietime.
--- Left: proportional SVG pie chart + compact legend for small/all slices.
+-- Left: 100% native stacked bar chart + live breakdown list (zero SVG, zero flicker).
 -- Right: "+ add activities" inline input, start/pause/stop controls, and activity list.
 
 local tracker = require("./lib/tracker.luau")
 
-local CHART_SIZE = 258
+local BAR_WIDTH = 264
 local isOpen = false
 local adding = false
 local newActivityText = ""
 local inputSeed = 0
 local errorMessage = ""
 local confirmDelete = nil
-local chartSeq = 0
-local lastChartPath = ""
-local lastChartSig = ""
 local stateSeq = 0
 local lastRenderedSec = -1
 
@@ -35,32 +32,35 @@ local function syncTick(state)
     end
 end
 
-local function slicesSignature(slices)
-    if #slices == 0 then
-        return "empty"
+local function computeSegmentWidths(slices, totalWidth, gap)
+    local count = #slices
+    if count == 0 then
+        return {}
     end
-    local parts = {}
-    for _, sl in ipairs(slices) do
-        local pct = math.floor(sl.ratio * 100 + 0.5)
-        table.insert(parts, string.format("%s:%s:%d", sl.name, sl.color, pct))
-    end
-    return table.concat(parts, "|")
-end
+    local usable = math.max(count * 4, totalWidth - gap * (count - 1))
+    local widths = {}
+    local used = 0
 
-local function writeChartSvg(svg, sig)
-    if sig == lastChartSig and lastChartPath ~= "" and noctalia.fileExists(lastChartPath) then
-        return lastChartPath
+    for i, sl in ipairs(slices) do
+        local raw = math.floor(sl.ratio * usable + 0.5)
+        local w = math.max(4, raw)
+        widths[i] = w
+        used = used + w
     end
-    local prevPath = lastChartPath
-    chartSeq = chartSeq + 1
-    local path = noctalia.pluginDataDir() .. "/chart_" .. tostring(chartSeq) .. ".svg"
-    noctalia.writeFile(path, svg)
-    lastChartSig = sig
-    lastChartPath = path
-    if prevPath ~= "" and prevPath ~= path then
-        noctalia.removeFile(prevPath)
+
+    -- Adjust the largest slice so total width fits exactly inside the container.
+    local diff = usable - used
+    if diff ~= 0 then
+        local largestIdx = 1
+        for i = 2, count do
+            if widths[i] > widths[largestIdx] then
+                largestIdx = i
+            end
+        end
+        widths[largestIdx] = math.max(4, widths[largestIdx] + diff)
     end
-    return path
+
+    return widths
 end
 
 local function render()
@@ -74,42 +74,107 @@ local function render()
     local state = tracker.sessionState(data)
     local active = data.active_session
     local totals = tracker.todayTotals(data, now)
-    local svg, slices, grandTotal = tracker.buildPieSvg(data, now, CHART_SIZE)
-    local chartPath = writeChartSvg(svg, slicesSignature(slices))
+    local slices, grandTotal = tracker.buildSlices(data, now)
     local _, _, surfaceVar, onSurface = tracker.palette()
 
     syncTick(state)
 
-    -- Left column: live legend below chart shows exact real-time duration for every active slice.
-    local legendItems = {}
-    for i, sl in ipairs(slices) do
-        if i <= 6 then
+    -- Left column: 100% native stacked bar chart (no SVG, no disk I/O, zero flicker).
+    local barInnerWidth = BAR_WIDTH - 6
+    local barGap = 2
+    local barChildren = {}
+
+    if grandTotal <= 0 or #slices == 0 then
+        table.insert(barChildren, ui.label({
+            key = "bar_empty_lbl",
+            text = "No time logged yet",
+            fontSize = 11,
+            color = onSurface,
+            opacity = 0.65,
+        }))
+    else
+        local segWidths = computeSegmentWidths(slices, barInnerWidth, barGap)
+        for i, sl in ipairs(slices) do
             local pct = math.floor(sl.ratio * 100 + 0.5)
-            local label = string.format("%s · %s (%d%%)", sl.name, tracker.formatHuman(sl.seconds), pct)
-            table.insert(legendItems, ui.row({ key = "legend_" .. sl.name, gap = 6, align = "center" }, {
-                ui.box({
-                    width = 8,
-                    height = 8,
-                    radius = 4,
-                    fill = sl.color,
-                }),
-                ui.label({
-                    key = "legend_lbl_" .. sl.name,
-                    text = label,
-                    fontSize = 11,
-                    color = onSurface,
-                    opacity = 0.88,
-                }),
+            table.insert(barChildren, ui.box({
+                key = "seg_" .. sl.name,
+                width = segWidths[i],
+                height = 22,
+                radius = 5,
+                fill = sl.color,
+                tooltip = string.format("%s · %s (%d%%)", sl.name, tracker.formatHuman(sl.seconds), pct),
             }))
         end
     end
 
-    local leftFooter = {}
-    if #legendItems > 0 then
-        table.insert(leftFooter, ui.column({ gap = 3, align = "start" }, legendItems))
-    else
-        table.insert(leftFooter, ui.label({
-            text = "Pick an activity on the right to begin.",
+    local breakdownRows = {}
+    for _, sl in ipairs(slices) do
+        local pct = math.floor(sl.ratio * 100 + 0.5)
+        local trackWidth = BAR_WIDTH
+        local fillWidth = math.max(4, math.floor(sl.ratio * trackWidth + 0.5))
+        if fillWidth > trackWidth then
+            fillWidth = trackWidth
+        end
+
+        table.insert(breakdownRows, ui.column({
+            key = "bd_" .. sl.name,
+            width = trackWidth,
+            gap = 4,
+        }, {
+            ui.row({ width = trackWidth, align = "center", justify = "space_between" }, {
+                ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
+                    ui.box({
+                        width = 8,
+                        height = 8,
+                        radius = 4,
+                        fill = sl.color,
+                    }),
+                    ui.label({
+                        key = "bd_name_" .. sl.name,
+                        text = sl.name,
+                        fontSize = 12,
+                        color = onSurface,
+                    }),
+                }),
+                ui.row({ gap = 8, align = "center" }, {
+                    ui.label({
+                        key = "bd_dur_" .. sl.name,
+                        text = tracker.formatHuman(sl.seconds),
+                        fontSize = 12,
+                        fontWeight = "bold",
+                        color = onSurface,
+                    }),
+                    ui.label({
+                        key = "bd_pct_" .. sl.name,
+                        text = string.format("%d%%", pct),
+                        fontSize = 11,
+                        color = onSurface,
+                        opacity = 0.65,
+                    }),
+                }),
+            }),
+            ui.row({
+                width = trackWidth,
+                height = 5,
+                radius = 3,
+                fill = surfaceVar,
+                align = "center",
+            }, {
+                ui.box({
+                    key = "bd_fill_" .. sl.name,
+                    width = fillWidth,
+                    height = 5,
+                    radius = 3,
+                    fill = sl.color,
+                }),
+            }),
+        }))
+    end
+
+    if #breakdownRows == 0 then
+        table.insert(breakdownRows, ui.label({
+            key = "bd_empty",
+            text = "Pick an activity on the right and press start to track your day.",
             fontSize = 11,
             color = onSurface,
             opacity = 0.65,
@@ -117,11 +182,11 @@ local function render()
     end
 
     local leftColumn = ui.column({
-        width = 290,
-        gap = 8,
-        align = "center",
+        width = 282,
+        gap = 12,
+        align = "start",
     }, {
-        ui.row({ width = 264, align = "center", justify = "space_between" }, {
+        ui.row({ width = BAR_WIDTH, align = "center", justify = "space_between" }, {
             ui.label({
                 text = "Today",
                 fontSize = 14,
@@ -131,29 +196,28 @@ local function render()
             ui.label({
                 key = "today_total",
                 text = tracker.formatHuman(grandTotal),
-                fontSize = 12,
+                fontSize = 13,
+                fontWeight = "bold",
                 color = onSurface,
-                opacity = 0.8,
+                opacity = 0.9,
             }),
         }),
-        ui.column({
-            width = CHART_SIZE + 8,
-            height = CHART_SIZE + 8,
-            radius = 12,
+        ui.row({
+            width = BAR_WIDTH,
+            height = 28,
+            radius = 8,
             fill = surfaceVar,
-            padding = 4,
+            padding = 3,
+            gap = barGap,
             align = "center",
-            justify = "center",
-        }, {
-            ui.image({
-                key = "pie_chart",
-                path = chartPath,
-                width = CHART_SIZE,
-                height = CHART_SIZE,
-                fit = "contain",
-            }),
-        }),
-        ui.column({ width = 264, gap = 3, align = "start" }, leftFooter),
+            justify = (grandTotal <= 0) and "center" or "start",
+        }, barChildren),
+        ui.separator({ width = BAR_WIDTH }),
+        ui.column({
+            width = BAR_WIDTH,
+            gap = 10,
+            align = "start",
+        }, breakdownRows),
     })
 
     -- Right column top: "+ add activities" button or inline input.
