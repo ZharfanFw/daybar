@@ -1,9 +1,9 @@
 --!nonstrict
--- Top bar widget for Noctalia v5 pietime.
+-- Top bar widget for Noctalia v5 daybar.
 
 local tracker = require("./lib/tracker.luau")
 
-local PANEL_ID = "zharfan/pietime:panel"
+local PANEL_ID = "zharfan/daybar:panel"
 local lastSignature = ""
 
 local function stateGlyph(state)

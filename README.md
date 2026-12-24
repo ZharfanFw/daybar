@@ -1,4 +1,4 @@
-# pietime (Noctalia v5 Plugin)
+# daybar (Noctalia v5 Plugin)
 
 Local-first daily activity tracker plugin for **Noctalia Shell v5+** (`plugin_api = 31`, pure Luau + 100% native declarative UI).
 
@@ -22,7 +22,7 @@ Local-first daily activity tracker plugin for **Noctalia Shell v5+** (`plugin_ap
 ## Project Structure
 
 ```text
-pietime/
+daybar/
 ├── plugin.toml        # Noctalia v5 manifest (widget + panel)
 ├── widget.luau        # Top bar widget entry
 ├── panel.luau         # 2-column panel UI entry
@@ -37,15 +37,15 @@ Register this directory as a local plugin source and enable it:
 
 ```bash
 noctalia msg plugins source add dev path /home/zharfanfw/documents/my-project/pie-time
-noctalia msg plugins enable zharfan/pietime
+noctalia msg plugins enable zharfan/daybar
 ```
 
-Add the widget `zharfan/pietime:widget` to your Noctalia bar layout in your config/widget picker.
+Add the widget `zharfan/daybar:widget` to your Noctalia bar layout in your config/widget picker.
 
 To open or toggle the panel manually via IPC (e.g. Niri keybind):
 
 ```bash
-noctalia msg panel-toggle zharfan/pietime:panel
+noctalia msg panel-toggle zharfan/daybar:panel
 ```
 
 ## Lint

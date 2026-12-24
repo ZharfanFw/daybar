@@ -1,5 +1,5 @@
 --!nonstrict
--- Two-column panel UI for Noctalia v5 pietime.
+-- Two-column panel UI for Noctalia v5 daybar.
 -- Left: 100% native stacked bar chart + live breakdown list (zero SVG, zero flicker).
 -- Right: "+ add activities" inline input, start/pause/stop controls, and activity list.
 

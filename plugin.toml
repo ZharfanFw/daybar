@@ -1,8 +1,8 @@
-id = "zharfan/pietime"
-name = "pietime"
+id = "zharfan/daybar"
+name = "daybar"
 version = "0.1.0"
 plugin_api = 31
-description = "Local-first daily activity tracker with proportional pie chart and one-click session controls."
+description = "Local-first daily activity tracker with native stacked bar chart and one-click session controls."
 author = "zharfan"
 license = "MIT"
 

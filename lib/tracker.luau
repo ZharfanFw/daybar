@@ -1,6 +1,6 @@
 --!nonstrict
 -- Shared state, persistent storage, duration formatting, and SVG pie chart generator
--- for the Noctalia v5 pietime plugin.
+-- for the Noctalia v5 daybar plugin.
 
 local M = {}
 
