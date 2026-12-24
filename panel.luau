@@ -12,24 +12,16 @@ local newActivityText = ""
 local inputSeed = 0
 local errorMessage = ""
 local confirmDelete = nil
-local stateSeq = 0
 local lastRenderedSec = -1
 
-local function broadcast()
-    stateSeq = stateSeq + 1
-    noctalia.state.set(tracker.STATE_KEY, tostring(os.time()) .. ":" .. tostring(stateSeq))
-end
+local render
 
 local function syncTick(state)
     local running = isOpen and state == "running"
     if type(panel) == "table" and type(panel.setNeedsFrameTick) == "function" then
         panel.setNeedsFrameTick(running)
     end
-    if running then
-        noctalia.setUpdateInterval(1000)
-    else
-        noctalia.setUpdateInterval(5000)
-    end
+    noctalia.setUpdateInterval(running and 1000 or 5000)
 end
 
 local function computeSegmentWidths(slices, totalWidth, gap)
@@ -42,13 +34,11 @@ local function computeSegmentWidths(slices, totalWidth, gap)
     local used = 0
 
     for i, sl in ipairs(slices) do
-        local raw = math.floor(sl.ratio * usable + 0.5)
-        local w = math.max(4, raw)
+        local w = math.max(4, math.floor(sl.ratio * usable + 0.5))
         widths[i] = w
         used = used + w
     end
 
-    -- Adjust the largest slice so total width fits exactly inside the container.
     local diff = usable - used
     if diff ~= 0 then
         local largestIdx = 1
@@ -63,23 +53,22 @@ local function computeSegmentWidths(slices, totalWidth, gap)
     return widths
 end
 
-local function render()
-    if not isOpen then
-        return
+local function submitNewActivity(rawText)
+    local ok, err = tracker.apply(function(fresh)
+        return tracker.addActivity(fresh, rawText)
+    end)
+    if ok then
+        adding = false
+        newActivityText = ""
+        errorMessage = ""
+        inputSeed = inputSeed + 1
+    else
+        errorMessage = err or "Unable to add activity"
     end
+    render()
+end
 
-    local now = os.time()
-    lastRenderedSec = now
-    local data = tracker.load()
-    local state = tracker.sessionState(data)
-    local active = data.active_session
-    local totals = tracker.todayTotals(data, now)
-    local slices, grandTotal = tracker.buildSlices(data, now)
-    local _, _, surfaceVar, onSurface = tracker.palette()
-
-    syncTick(state)
-
-    -- Left column: 100% native stacked bar chart (no SVG, no disk I/O, zero flicker).
+local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
     local barInnerWidth = BAR_WIDTH - 6
     local barGap = 2
     local barChildren = {}
@@ -110,31 +99,17 @@ local function render()
     local breakdownRows = {}
     for _, sl in ipairs(slices) do
         local pct = math.floor(sl.ratio * 100 + 0.5)
-        local trackWidth = BAR_WIDTH
-        local fillWidth = math.max(4, math.floor(sl.ratio * trackWidth + 0.5))
-        if fillWidth > trackWidth then
-            fillWidth = trackWidth
-        end
+        local fillWidth = math.min(BAR_WIDTH, math.max(4, math.floor(sl.ratio * BAR_WIDTH + 0.5)))
 
         table.insert(breakdownRows, ui.column({
             key = "bd_" .. sl.name,
-            width = trackWidth,
+            width = BAR_WIDTH,
             gap = 4,
         }, {
-            ui.row({ width = trackWidth, align = "center", justify = "space_between" }, {
+            ui.row({ width = BAR_WIDTH, align = "center", justify = "space_between" }, {
                 ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
-                    ui.box({
-                        width = 8,
-                        height = 8,
-                        radius = 4,
-                        fill = sl.color,
-                    }),
-                    ui.label({
-                        key = "bd_name_" .. sl.name,
-                        text = sl.name,
-                        fontSize = 12,
-                        color = onSurface,
-                    }),
+                    ui.box({ width = 8, height = 8, radius = 4, fill = sl.color }),
+                    ui.label({ key = "bd_name_" .. sl.name, text = sl.name, fontSize = 12, color = onSurface }),
                 }),
                 ui.row({ gap = 8, align = "center" }, {
                     ui.label({
@@ -153,20 +128,8 @@ local function render()
                     }),
                 }),
             }),
-            ui.row({
-                width = trackWidth,
-                height = 5,
-                radius = 3,
-                fill = surfaceVar,
-                align = "center",
-            }, {
-                ui.box({
-                    key = "bd_fill_" .. sl.name,
-                    width = fillWidth,
-                    height = 5,
-                    radius = 3,
-                    fill = sl.color,
-                }),
+            ui.row({ width = BAR_WIDTH, height = 5, radius = 3, fill = surfaceVar, align = "center" }, {
+                ui.box({ key = "bd_fill_" .. sl.name, width = fillWidth, height = 5, radius = 3, fill = sl.color }),
             }),
         }))
     end
@@ -181,18 +144,9 @@ local function render()
         }))
     end
 
-    local leftColumn = ui.column({
-        width = 282,
-        gap = 12,
-        align = "start",
-    }, {
+    return ui.column({ width = 282, gap = 12, align = "start" }, {
         ui.row({ width = BAR_WIDTH, align = "center", justify = "space_between" }, {
-            ui.label({
-                text = "Today",
-                fontSize = 14,
-                fontWeight = "bold",
-                color = "primary",
-            }),
+            ui.label({ text = "Today", fontSize = 14, fontWeight = "bold", color = "primary" }),
             ui.label({
                 key = "today_total",
                 text = tracker.formatHuman(grandTotal),
@@ -213,18 +167,13 @@ local function render()
             justify = (grandTotal <= 0) and "center" or "start",
         }, barChildren),
         ui.separator({ width = BAR_WIDTH }),
-        ui.column({
-            width = BAR_WIDTH,
-            gap = 10,
-            align = "start",
-        }, breakdownRows),
+        ui.column({ width = BAR_WIDTH, gap = 10, align = "start" }, breakdownRows),
     })
+end
 
-    -- Right column top: "+ add activities" button or inline input.
-    local atLimit = #data.activities >= tracker.MAX_ACTIVITIES
-    local addSection
+local function buildAddSection(data)
     if adding then
-        addSection = ui.column({ gap = 6 }, {
+        return ui.column({ gap = 6 }, {
             ui.row({ gap = 6, align = "center" }, {
                 ui.input({
                     key = "add_activity_input_" .. tostring(inputSeed),
@@ -235,24 +184,10 @@ local function render()
                     focus = true,
                     onChange = function(val)
                         newActivityText = val or ""
-                        if errorMessage ~= "" then
-                            errorMessage = ""
-                        end
+                        errorMessage = ""
                     end,
                     onSubmit = function(val)
-                        local fresh = tracker.load()
-                        local ok, err = tracker.addActivity(fresh, val or newActivityText)
-                        if ok then
-                            tracker.save(fresh)
-                            adding = false
-                            newActivityText = ""
-                            errorMessage = ""
-                            inputSeed = inputSeed + 1
-                            broadcast()
-                        else
-                            errorMessage = err or "Unable to add activity"
-                        end
-                        render()
+                        submitNewActivity(val or newActivityText)
                     end,
                 }),
                 ui.button({
@@ -260,19 +195,7 @@ local function render()
                     variant = "primary",
                     controlSize = "sm",
                     onClick = function()
-                        local fresh = tracker.load()
-                        local ok, err = tracker.addActivity(fresh, newActivityText)
-                        if ok then
-                            tracker.save(fresh)
-                            adding = false
-                            newActivityText = ""
-                            errorMessage = ""
-                            inputSeed = inputSeed + 1
-                            broadcast()
-                        else
-                            errorMessage = err or "Unable to add activity"
-                        end
-                        render()
+                        submitNewActivity(newActivityText)
                     end,
                 }),
                 ui.button({
@@ -289,37 +212,38 @@ local function render()
                 }),
             }),
         })
-    else
-        local addLabel = atLimit
-            and string.format("Max %d/%d activities", #data.activities, tracker.MAX_ACTIVITIES)
-            or string.format("+ add activities (%d/%d)", #data.activities, tracker.MAX_ACTIVITIES)
-        addSection = ui.button({
-            text = addLabel,
-            variant = "outline",
-            controlSize = "sm",
-            contentAlign = "start",
-            enabled = not atLimit,
-            tooltip = atLimit and "Remove an activity before adding a new one" or "Add a new activity",
-            onClick = function()
-                adding = true
-                confirmDelete = nil
-                newActivityText = ""
-                errorMessage = ""
-                inputSeed = inputSeed + 1
-                render()
-            end,
-        })
     end
 
-    -- Control row: start / pause / stop.
+    local atLimit = #data.activities >= tracker.MAX_ACTIVITIES
+    local addLabel = atLimit
+        and string.format("Max %d/%d activities", #data.activities, tracker.MAX_ACTIVITIES)
+        or string.format("+ add activities (%d/%d)", #data.activities, tracker.MAX_ACTIVITIES)
+
+    return ui.button({
+        text = addLabel,
+        variant = "outline",
+        controlSize = "sm",
+        contentAlign = "start",
+        enabled = not atLimit,
+        tooltip = atLimit and "Remove an activity before adding a new one" or "Add a new activity",
+        onClick = function()
+            adding = true
+            confirmDelete = nil
+            newActivityText = ""
+            errorMessage = ""
+            inputSeed = inputSeed + 1
+            render()
+        end,
+    })
+end
+
+local function buildControls(data, state, active)
     local targetActivity = data.selected_activity
     local isRunningSelected = (state == "running" and active and active.activity == targetActivity)
     local canStart = (targetActivity ~= nil and targetActivity ~= "") and not isRunningSelected
-    local canPause = (state == "running")
-    local canStop = (state == "running" or state == "paused")
     local startLabel = (state == "paused" and active and active.activity == targetActivity) and "resume" or "start"
 
-    local controlsRow = ui.row({ gap = 6, align = "center" }, {
+    return ui.row({ gap = 6, align = "center" }, {
         ui.button({
             text = startLabel,
             glyph = "player-play",
@@ -328,15 +252,10 @@ local function render()
             flexGrow = 1,
             enabled = canStart,
             onClick = function()
-                local fresh = tracker.load()
-                local ok, err = tracker.start(fresh, fresh.selected_activity, os.time())
-                if ok then
-                    tracker.save(fresh)
-                    errorMessage = ""
-                    broadcast()
-                elseif err then
-                    errorMessage = err
-                end
+                local ok, err = tracker.apply(function(fresh, now)
+                    return tracker.start(fresh, fresh.selected_activity, now)
+                end)
+                errorMessage = ok and "" or (err or errorMessage)
                 render()
             end,
         }),
@@ -346,13 +265,10 @@ local function render()
             variant = "outline",
             controlSize = "sm",
             flexGrow = 1,
-            enabled = canPause,
+            enabled = (state == "running"),
             onClick = function()
-                local fresh = tracker.load()
-                if tracker.pause(fresh, os.time()) then
-                    tracker.save(fresh)
+                if tracker.apply(tracker.pause) then
                     errorMessage = ""
-                    broadcast()
                 end
                 render()
             end,
@@ -363,20 +279,18 @@ local function render()
             variant = "outline",
             controlSize = "sm",
             flexGrow = 1,
-            enabled = canStop,
+            enabled = (state == "running" or state == "paused"),
             onClick = function()
-                local fresh = tracker.load()
-                if tracker.stop(fresh, os.time()) then
-                    tracker.save(fresh)
+                if tracker.apply(tracker.stop) then
                     errorMessage = ""
-                    broadcast()
                 end
                 render()
             end,
         }),
     })
+end
 
-    -- Live status banner showing running/paused session clock.
+local function buildStatusRow(data, state, active, now, onSurface)
     local statusText
     if active then
         local clock = tracker.formatClock(tracker.sessionElapsed(data, now))
@@ -386,52 +300,36 @@ local function render()
         statusText = "IDLE · Select an activity and press start"
     end
 
-    local statusRow = ui.row({ gap = 6, align = "center" }, {
-        ui.box({
-            width = 7,
-            height = 7,
-            radius = 4,
-            fill = (state == "running") and "primary" or ((state == "paused") and "tertiary" or "outline"),
-        }),
-        ui.label({
-            key = "status_label",
-            text = statusText,
-            fontSize = 11,
-            color = onSurface,
-            opacity = 0.85,
-        }),
+    local dotColor = (state == "running") and "primary" or ((state == "paused") and "tertiary" or "outline")
+    return ui.row({ gap = 6, align = "center" }, {
+        ui.box({ width = 7, height = 7, radius = 4, fill = dotColor }),
+        ui.label({ key = "status_label", text = statusText, fontSize = 11, color = onSurface, opacity = 0.85 }),
     })
+end
 
-    -- Activity list (up to 8 selectable items with remove confirmation).
-    local activityRows = {}
+local function buildActivityList(data, state, active, totals)
+    local rows = {}
     for _, name in ipairs(data.activities) do
         local actName = name
         local isSelected = (data.selected_activity == actName)
         local isRunningThis = (active and active.state == "running" and active.activity == actName)
         local isPausedThis = (active and active.state == "paused" and active.activity == actName)
         local sec = totals[actName] or 0
-        local display = (sec > 0)
-            and string.format("%s  (%s)", actName, tracker.formatHuman(sec))
-            or actName
+        local display = (sec > 0) and string.format("%s  (%s)", actName, tracker.formatHuman(sec)) or actName
         local dotColor = tracker.colorForActivity(data, actName)
 
         if confirmDelete == actName then
-            table.insert(activityRows, ui.row({ gap = 6, align = "center" }, {
-                ui.label({
-                    text = string.format('Remove "%s"?', actName),
-                    fontSize = 12,
-                    flexGrow = 1,
-                }),
+            table.insert(rows, ui.row({ key = "act_confirm_" .. actName, gap = 6, align = "center" }, {
+                ui.label({ text = string.format('Remove "%s"?', actName), fontSize = 12, flexGrow = 1 }),
                 ui.button({
                     text = "Remove",
                     variant = "destructive",
                     controlSize = "sm",
                     onClick = function()
-                        local fresh = tracker.load()
-                        tracker.removeActivity(fresh, actName, os.time())
-                        tracker.save(fresh)
+                        tracker.apply(function(fresh, now)
+                            return tracker.removeActivity(fresh, actName, now)
+                        end)
                         confirmDelete = nil
-                        broadcast()
                         render()
                     end,
                 }),
@@ -447,13 +345,8 @@ local function render()
             }))
         else
             local isHighlighted = isRunningThis or isPausedThis or isSelected
-            table.insert(activityRows, ui.row({ key = "act_row_" .. actName, gap = 6, align = "center" }, {
-                ui.box({
-                    width = 8,
-                    height = 8,
-                    radius = 4,
-                    fill = dotColor,
-                }),
+            table.insert(rows, ui.row({ key = "act_row_" .. actName, gap = 6, align = "center" }, {
+                ui.box({ width = 8, height = 8, radius = 4, fill = dotColor }),
                 ui.button({
                     key = "act_btn_" .. actName .. (isHighlighted and "_on" or "_off"),
                     text = display,
@@ -466,11 +359,9 @@ local function render()
                         and ("Stop current session & select " .. actName)
                         or ("Select " .. actName),
                     onClick = function()
-                        local fresh = tracker.load()
-                        if tracker.selectOrSwitch(fresh, actName, os.time()) then
-                            tracker.save(fresh)
-                            broadcast()
-                        end
+                        tracker.apply(function(fresh, now)
+                            return tracker.selectOrSwitch(fresh, actName, now)
+                        end)
                         confirmDelete = nil
                         errorMessage = ""
                         render()
@@ -491,22 +382,41 @@ local function render()
         end
     end
 
-    if #activityRows == 0 then
-        table.insert(activityRows, ui.label({
+    if #rows == 0 then
+        table.insert(rows, ui.label({
             text = "No activities yet. Click '+ add activities' above.",
             fontSize = 12,
             opacity = 0.7,
         }))
     end
 
+    return ui.scroll({ flexGrow = 1 }, {
+        ui.column({ gap = 6 }, rows),
+    })
+end
+
+render = function()
+    if not isOpen then
+        return
+    end
+
+    local now = os.time()
+    lastRenderedSec = now
+    local data = tracker.load()
+    local state = tracker.sessionState(data)
+    local active = data.active_session
+    local totals = tracker.todayTotals(data, now)
+    local slices, grandTotal = tracker.buildSlices(data, now)
+    local _, _, surfaceVar, onSurface = tracker.palette()
+
+    syncTick(state)
+
     local rightChildren = {
-        addSection,
-        controlsRow,
-        statusRow,
+        buildAddSection(data),
+        buildControls(data, state, active),
+        buildStatusRow(data, state, active, now, onSurface),
         ui.separator({}),
-        ui.scroll({ flexGrow = 1 }, {
-            ui.column({ gap = 6 }, activityRows),
-        }),
+        buildActivityList(data, state, active, totals),
     }
 
     if errorMessage ~= "" then
@@ -517,19 +427,10 @@ local function render()
         }))
     end
 
-    local rightColumn = ui.column({
-        flexGrow = 1,
-        gap = 8,
-    }, rightChildren)
-
     panel.render(
-        ui.row({
-            gap = 18,
-            padding = 14,
-            align = "start",
-        }, {
-            leftColumn,
-            rightColumn,
+        ui.row({ gap = 18, padding = 14, align = "start" }, {
+            buildDayBar(slices, grandTotal, surfaceVar, onSurface),
+            ui.column({ flexGrow = 1, gap = 8 }, rightChildren),
         })
     )
 end
@@ -560,21 +461,13 @@ function onClose()
 end
 
 function onFrameTick(_deltaMs)
-    if not isOpen then
-        return
-    end
-    local now = os.time()
-    if now ~= lastRenderedSec then
+    if isOpen and os.time() ~= lastRenderedSec then
         render()
     end
 end
 
 function update()
-    if not isOpen then
-        return
-    end
-    local now = os.time()
-    if now ~= lastRenderedSec then
+    if isOpen and os.time() ~= lastRenderedSec then
         render()
     end
 end

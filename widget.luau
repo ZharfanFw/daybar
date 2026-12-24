@@ -21,12 +21,8 @@ local function refresh()
     local state = tracker.sessionState(data)
     local active = data.active_session
 
-    -- Only poll every second while actively running; keep idle/paused lightweight.
-    if state == "running" then
-        noctalia.setUpdateInterval(1000)
-    else
-        noctalia.setUpdateInterval(15000)
-    end
+    -- Poll every second only while actively running; keep idle/paused lightweight.
+    noctalia.setUpdateInterval(state == "running" and 1000 or 15000)
 
     local glyph = stateGlyph(state)
     local text
@@ -47,10 +43,6 @@ local function refresh()
     end
 end
 
-local function broadcast()
-    noctalia.state.set(tracker.STATE_KEY, tostring(os.time()) .. ":" .. tostring(math.random(1, 1000000)))
-end
-
 noctalia.state.watch(tracker.STATE_KEY, function()
     lastSignature = ""
     refresh()
@@ -65,20 +57,16 @@ function onClick()
 end
 
 function onRightClick()
-    local now = os.time()
     local data = tracker.load()
     local state = tracker.sessionState(data)
 
     if state == "running" then
-        if tracker.pause(data, now) then
-            tracker.save(data)
-            broadcast()
-        end
+        tracker.apply(tracker.pause)
     elseif state == "paused" and data.active_session then
-        if tracker.start(data, data.active_session.activity, now) then
-            tracker.save(data)
-            broadcast()
-        end
+        local act = data.active_session.activity
+        tracker.apply(function(fresh, now)
+            return tracker.start(fresh, act, now)
+        end)
     else
         noctalia.togglePanel(PANEL_ID)
         return
