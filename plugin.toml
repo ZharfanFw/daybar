@@ -1,13 +1,20 @@
 id = "zharfanfw/daybar"
 name = "daybar"
-version = "0.1.0"
+version = "0.2.0"
 plugin_api = 43
-description = "Local-first daily activity tracker with native stacked bar chart and one-click session controls."
+description = "Local-first daily activity tracker with native stacked bar chart, manual time entry, and nightly image export."
 author = "zharfanfw"
 license = "MIT"
 icon = "chart-bar"
-dependencies = []
-tags = ["bar", "panel", "productivity", "time", "utility"]
+dependencies = ["rsvg-convert"]
+tags = ["bar", "panel", "service", "productivity", "time", "utility"]
+
+[[setting]]
+key = "export_dir"
+type = "folder"
+label_key = "settings.export_dir.label"
+description_key = "settings.export_dir.description"
+default = ""
 
 [[widget]]
 id = "widget"
@@ -17,4 +24,8 @@ entry = "widget.luau"
 id = "panel"
 entry = "panel.luau"
 width = 660
-height = 410
+height = 445
+
+[[service]]
+id = "exporter"
+entry = "service.luau"

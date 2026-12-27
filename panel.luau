@@ -4,6 +4,7 @@
 -- Right: "+ add activities" inline input, start/pause/stop controls, and activity list.
 
 local tracker = require("./lib/tracker.luau")
+local exporter = require("./lib/export.luau")
 
 local BAR_WIDTH = 264
 local isOpen = false
@@ -11,6 +12,9 @@ local inputMode = nil -- nil | "activity" | "time"
 local inputText = ""
 local inputSeed = 0
 local errorMessage = ""
+local exportStatus = ""
+local exportStatusIsError = false
+local exporting = false
 local confirmDelete = nil
 local lastRenderedSec = -1
 
@@ -22,35 +26,6 @@ local function syncTick(state)
         panel.setNeedsFrameTick(running)
     end
     noctalia.setUpdateInterval(running and 1000 or 5000)
-end
-
-local function computeSegmentWidths(slices, totalWidth, gap)
-    local count = #slices
-    if count == 0 then
-        return {}
-    end
-    local usable = math.max(count * 4, totalWidth - gap * (count - 1))
-    local widths = {}
-    local used = 0
-
-    for i, sl in ipairs(slices) do
-        local w = math.max(4, math.floor(sl.ratio * usable + 0.5))
-        widths[i] = w
-        used = used + w
-    end
-
-    local diff = usable - used
-    if diff ~= 0 then
-        local largestIdx = 1
-        for i = 2, count do
-            if widths[i] > widths[largestIdx] then
-                largestIdx = i
-            end
-        end
-        widths[largestIdx] = math.max(4, widths[largestIdx] + diff)
-    end
-
-    return widths
 end
 
 local function closeInlineInput()
@@ -99,7 +74,7 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
             opacity = 0.65,
         }))
     else
-        local segWidths = computeSegmentWidths(slices, barInnerWidth, barGap)
+        local segWidths = tracker.computeSegmentWidths(slices, barInnerWidth, barGap)
         for i, sl in ipairs(slices) do
             local pct = math.floor(sl.ratio * 100 + 0.5)
             table.insert(barChildren, ui.box({
@@ -161,9 +136,11 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
         }))
     end
 
-    return ui.column({ width = 282, gap = 12, align = "start" }, {
-        ui.row({ width = BAR_WIDTH, align = "center", justify = "space_between" }, {
-            ui.label({ text = "Today", fontSize = 14, fontWeight = "bold", color = "primary" }),
+    local autoEnabled = exporter.isAutoExportEnabled()
+    local exportDir = exporter.exportDir()
+    local leftChildren = {
+        ui.row({ key = "today_row", width = BAR_WIDTH, align = "center", justify = "space_between" }, {
+            ui.label({ key = "today_title", text = "Today", fontSize = 14, fontWeight = "bold", color = "primary" }),
             ui.label({
                 key = "today_total",
                 text = tracker.formatHuman(grandTotal),
@@ -174,6 +151,7 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
             }),
         }),
         ui.row({
+            key = "stacked_bar",
             width = BAR_WIDTH,
             height = 28,
             radius = 8,
@@ -183,9 +161,84 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
             align = "center",
             justify = (grandTotal <= 0) and "center" or "start",
         }, barChildren),
-        ui.separator({ width = BAR_WIDTH }),
-        ui.column({ width = BAR_WIDTH, gap = 10, align = "start" }, breakdownRows),
-    })
+        ui.separator({ key = "left_sep", width = BAR_WIDTH }),
+        ui.column({ key = "breakdown_col", width = BAR_WIDTH, gap = 10, align = "start" }, breakdownRows),
+        ui.separator({ key = "left_export_sep", width = BAR_WIDTH }),
+        ui.row({ key = "export_controls_row", width = BAR_WIDTH, gap = 6, align = "center" }, {
+            ui.button({
+                key = "auto_export_btn_" .. (autoEnabled and "on" or "off"),
+                text = autoEnabled and "Auto 23:59: ON" or "Auto 23:59: OFF",
+                variant = autoEnabled and "primary" or "outline",
+                selected = autoEnabled,
+                controlSize = "sm",
+                flexGrow = 1,
+                tooltip = (exportDir ~= "")
+                    and ("Export folder: " .. exportDir)
+                    or "Set Export folder in Settings → Plugins → daybar",
+                onClick = function()
+                    if not autoEnabled and exporter.exportDir() == "" then
+                        exportStatus = "Set Export folder in Settings → Plugins → daybar"
+                        exportStatusIsError = true
+                        render()
+                        return
+                    end
+                    local ok, err = exporter.setAutoExport(not autoEnabled)
+                    if ok then
+                        exportStatus = (not autoEnabled)
+                            and "Auto-export enabled (23:59 + catch-up)"
+                            or "Auto-export turned off"
+                        exportStatusIsError = false
+                    else
+                        exportStatus = err or "Unable to update auto-export"
+                        exportStatusIsError = true
+                    end
+                    render()
+                end,
+            }),
+            ui.button({
+                key = "export_now_btn",
+                text = exporting and "Saving..." or "Export now",
+                variant = "outline",
+                controlSize = "sm",
+                enabled = not exporting,
+                tooltip = "Save today's recap card right now",
+                onClick = function()
+                    exporting = true
+                    exportStatus = ""
+                    exportStatusIsError = false
+                    render()
+                    local now = os.time()
+                    exporter.exportDay(tracker.dayKey(now), now, function(ok, filename, err)
+                        exporting = false
+                        if ok then
+                            exportStatus = err
+                                and ("Saved " .. tostring(filename) .. " (" .. err .. ")")
+                                or ("Saved " .. tostring(filename))
+                            exportStatusIsError = false
+                        else
+                            exportStatus = err or "Export failed"
+                            exportStatusIsError = true
+                        end
+                        if isOpen then
+                            render()
+                        end
+                    end)
+                end,
+            }),
+        }),
+    }
+
+    if exportStatus ~= "" then
+        table.insert(leftChildren, ui.label({
+            key = "export_status_lbl",
+            text = exportStatus,
+            fontSize = 11,
+            color = exportStatusIsError and "error" or onSurface,
+            opacity = exportStatusIsError and 1.0 or 0.72,
+        }))
+    end
+
+    return ui.column({ key = "left_column", width = 282, gap = 12, align = "start" }, leftChildren)
 end
 
 local function buildAddSection(data)
@@ -496,6 +549,8 @@ function onOpen(_context)
     isOpen = true
     lastRenderedSec = -1
     errorMessage = ""
+    exportStatus = ""
+    exportStatusIsError = false
     confirmDelete = nil
     render()
 end
@@ -503,6 +558,8 @@ end
 function onClose()
     isOpen = false
     closeInlineInput()
+    exportStatus = ""
+    exportStatusIsError = false
     confirmDelete = nil
     lastRenderedSec = -1
     if type(panel) == "table" and type(panel.setNeedsFrameTick) == "function" then

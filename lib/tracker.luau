@@ -556,16 +556,16 @@ function M.palette()
     return colors, surface, surfaceVar, onSurface
 end
 
--- Returns ordered slice records for today (activities list order first, then logged-only activities).
-function M.buildSlices(data, now)
-    local totals = M.todayTotals(data, now)
+-- Returns ordered slice records for an arbitrary totals map (activities order first, then logged-only).
+function M.buildSlicesForTotals(data, totals)
     local colors = M.palette()
     local slices = {}
     local seen = {}
     local grandTotal = 0
+    local safeTotals = (type(totals) == "table") and totals or {}
 
     for idx, act in ipairs(data.activities) do
-        local sec = totals[act] or 0
+        local sec = safeTotals[act] or 0
         seen[act] = true
         if sec > 0 then
             grandTotal = grandTotal + sec
@@ -578,7 +578,7 @@ function M.buildSlices(data, now)
     end
 
     local extras = {}
-    for act, sec in pairs(totals) do
+    for act, sec in pairs(safeTotals) do
         if not seen[act] and sec > 0 then
             table.insert(extras, act)
         end
@@ -586,7 +586,7 @@ function M.buildSlices(data, now)
     table.sort(extras)
 
     for j, act in ipairs(extras) do
-        local sec = totals[act] or 0
+        local sec = safeTotals[act] or 0
         grandTotal = grandTotal + sec
         table.insert(slices, {
             name = act,
@@ -600,6 +600,41 @@ function M.buildSlices(data, now)
     end
 
     return slices, grandTotal
+end
+
+-- Returns ordered slice records for today (including any live uncommitted running segment).
+function M.buildSlices(data, now)
+    return M.buildSlicesForTotals(data, M.todayTotals(data, now))
+end
+
+-- Computes integer segment widths summing exactly to the usable stacked-bar width.
+function M.computeSegmentWidths(slices, totalWidth, gap)
+    local count = #slices
+    if count == 0 then
+        return {}
+    end
+    local usable = math.max(count * 4, totalWidth - gap * (count - 1))
+    local widths = {}
+    local used = 0
+
+    for i, sl in ipairs(slices) do
+        local w = math.max(4, math.floor(sl.ratio * usable + 0.5))
+        widths[i] = w
+        used = used + w
+    end
+
+    local diff = usable - used
+    if diff ~= 0 then
+        local largestIdx = 1
+        for i = 2, count do
+            if widths[i] > widths[largestIdx] then
+                largestIdx = i
+            end
+        end
+        widths[largestIdx] = math.max(4, widths[largestIdx] + diff)
+    end
+
+    return widths
 end
 
 function M.colorForActivity(data, name)
