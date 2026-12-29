@@ -64,10 +64,11 @@ function M.weekInfo(dayStr)
     local sundayDay = M.shiftDay(mondayDay, 6)
     local monTs = parseDayKey(mondayDay)
     local sunTs = parseDayKey(sundayDay)
-    local isoWeek = os.date("%G-W%V", monTs)
-    if not isoWeek or isoWeek == "" then
-        isoWeek = mondayDay
-    end
+    -- Pure ISO-8601 week calculation (Luau's os.date does not support %G / %V).
+    local thuDay = M.shiftDay(mondayDay, 3)
+    local thuT = os.date("*t", parseDayKey(thuDay))
+    local isoWeekNum = math.floor((thuT.yday - 1) / 7) + 1
+    local isoWeek = string.format("%04d-W%02d", thuT.year, isoWeekNum)
 
     local dayNames = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
     local days = {}
