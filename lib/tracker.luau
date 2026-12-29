@@ -21,6 +21,77 @@ function M.dayKey(ts)
     return os.date("%Y-%m-%d", ts or os.time())
 end
 
+local function parseDayKey(dayStr)
+    if type(dayStr) ~= "string" then
+        return nil
+    end
+    local y, m, d = dayStr:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    if not y then
+        return nil
+    end
+    -- Use local noon to avoid DST midnight ambiguity when stepping calendar days.
+    return os.time({
+        year = tonumber(y),
+        month = tonumber(m),
+        day = tonumber(d),
+        hour = 12,
+        min = 0,
+        sec = 0,
+    })
+end
+
+function M.shiftDay(dayStr, deltaDays)
+    local base = parseDayKey(dayStr) or os.time()
+    local t = os.date("*t", base)
+    local shifted = os.time({
+        year = t.year,
+        month = t.month,
+        day = t.day + (deltaDays or 0),
+        hour = 12,
+        min = 0,
+        sec = 0,
+    })
+    return os.date("%Y-%m-%d", shifted)
+end
+
+-- Returns Monday-Sunday week info for the calendar day `dayStr`.
+function M.weekInfo(dayStr)
+    local targetDay = parseDayKey(dayStr) and dayStr or M.dayKey(os.time())
+    local t = os.date("*t", parseDayKey(targetDay))
+    -- Lua wday: 1=Sun, 2=Mon, ..., 7=Sat -> offset from Monday (0..6).
+    local offsetFromMon = (t.wday + 5) % 7
+    local mondayDay = M.shiftDay(targetDay, -offsetFromMon)
+    local sundayDay = M.shiftDay(mondayDay, 6)
+    local monTs = parseDayKey(mondayDay)
+    local sunTs = parseDayKey(sundayDay)
+    local isoWeek = os.date("%G-W%V", monTs)
+    if not isoWeek or isoWeek == "" then
+        isoWeek = mondayDay
+    end
+
+    local dayNames = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
+    local days = {}
+    for i = 0, 6 do
+        local dKey = M.shiftDay(mondayDay, i)
+        local dt = os.date("*t", parseDayKey(dKey))
+        table.insert(days, {
+            day = dKey,
+            label = dayNames[i + 1],
+            shortDate = string.format("%02d", dt.day),
+        })
+    end
+
+    local monLabel = os.date("%b %d", monTs)
+    local sunLabel = os.date("%b %d", sunTs)
+    return {
+        weekKey = isoWeek,
+        rangeLabel = string.format("%s – %s", monLabel, sunLabel),
+        startDay = mondayDay,
+        endDay = sundayDay,
+        days = days,
+    }
+end
+
 function M.nextMidnightTs(ts)
     local t = os.date("*t", ts)
     return os.time({
@@ -97,6 +168,7 @@ function M.defaultData()
         activities = activities,
         selected_activity = activities[1],
         active_session = nil,
+        targets = {},
         daily_logs = {},
     }
 end
@@ -122,6 +194,16 @@ local function normalizeData(raw)
             end
         end
         data.activities = cleaned
+    end
+
+    if type(raw.targets) == "table" then
+        data.targets = {}
+        for act, sec in pairs(raw.targets) do
+            local n = tonumber(sec)
+            if type(act) == "string" and n and n > 0 then
+                data.targets[act] = math.floor(n)
+            end
+        end
     end
 
     if type(raw.daily_logs) == "table" then
@@ -457,7 +539,7 @@ function M.parseDuration(raw)
     return total
 end
 
-function M.addTime(data, activityName, rawDuration, now)
+function M.addTime(data, activityName, rawDuration, now, targetDay)
     local target = trim(activityName or data.selected_activity)
     if target == "" then
         return false, "Select an activity first"
@@ -467,12 +549,92 @@ function M.addTime(data, activityName, rawDuration, now)
         return false, err
     end
     local ts = math.floor(now or os.time())
-    local day = M.dayKey(ts)
+    local day = (type(targetDay) == "string" and parseDayKey(targetDay)) and targetDay or M.dayKey(ts)
     if type(data.daily_logs[day]) ~= "table" then
         data.daily_logs[day] = {}
     end
     data.daily_logs[day][target] = (data.daily_logs[day][target] or 0) + secs
     return true, nil, secs, day
+end
+
+function M.setTarget(data, activityName, rawDuration)
+    local target = trim(activityName or data.selected_activity)
+    if target == "" then
+        return false, "Select an activity first"
+    end
+    if type(data.targets) ~= "table" then
+        data.targets = {}
+    end
+    local s = trim(rawDuration):lower()
+    if s == "" or s == "0" or s == "off" or s == "clear" or s == "none" then
+        if data.targets[target] == nil then
+            return false, "No target set for " .. target
+        end
+        data.targets[target] = nil
+        return true, nil, 0
+    end
+    local secs, err = M.parseDuration(s)
+    if not secs then
+        return false, err
+    end
+    data.targets[target] = secs
+    return true, nil, secs
+end
+
+function M.activeTargets(data)
+    local out = {}
+    if type(data.targets) ~= "table" then
+        return out
+    end
+    for _, act in ipairs(data.activities) do
+        local t = tonumber(data.targets[act])
+        if t and t > 0 then
+            out[act] = math.floor(t)
+        end
+    end
+    return out
+end
+
+-- Returns (metAllTargets, hasAnyTarget) for `dayStr`.
+function M.dayMeetsTargets(data, dayStr, now)
+    local targets = M.activeTargets(data)
+    local hasAny = false
+    for _ in pairs(targets) do
+        hasAny = true
+        break
+    end
+    if not hasAny then
+        return false, false
+    end
+    local totals = M.totalsForDay(data, dayStr, now)
+    for act, minSec in pairs(targets) do
+        if (totals[act] or 0) < minSec then
+            return false, true
+        end
+    end
+    return true, true
+end
+
+-- Global daily streak: consecutive days meeting ALL active targets.
+-- Today being still incomplete does not break the streak earned through yesterday.
+function M.globalStreak(data, now)
+    local ts = math.floor(now or os.time())
+    local today = M.dayKey(ts)
+    local todayMet, hasAny = M.dayMeetsTargets(data, today, ts)
+    if not hasAny then
+        return 0, false, false
+    end
+    local streak = todayMet and 1 or 0
+    local cursor = M.shiftDay(today, -1)
+    for _ = 1, 3650 do
+        local met = M.dayMeetsTargets(data, cursor, ts)
+        if not met then
+            break
+        end
+        streak = streak + 1
+        cursor = M.shiftDay(cursor, -1)
+    end
+    return streak, todayMet, true
 end
 
 function M.subtractTime(data, activityName, seconds, day)
@@ -494,29 +656,30 @@ function M.subtractTime(data, activityName, seconds, day)
     return true
 end
 
-function M.resetActivityToday(data, activityName, now)
+function M.resetActivityToday(data, activityName, now, targetDay)
     local target = trim(activityName or data.selected_activity)
     if target == "" then
         return false, "Select an activity first"
     end
     local ts = math.floor(now or os.time())
     local today = M.dayKey(ts)
+    local day = (type(targetDay) == "string" and parseDayKey(targetDay)) and targetDay or today
     local changed = false
 
-    if data.active_session and data.active_session.activity == target then
+    if day == today and data.active_session and data.active_session.activity == target then
         data.active_session = nil
         data.selected_activity = target
         changed = true
     end
 
-    local log = data.daily_logs[today]
+    local log = data.daily_logs[day]
     if type(log) == "table" and log[target] ~= nil then
         log[target] = nil
         changed = true
     end
 
     if not changed then
-        return false, "Nothing logged for this activity today"
+        return false, "Nothing logged for this activity on " .. day
     end
     return true
 end
@@ -560,6 +723,9 @@ function M.removeActivity(data, rawName, now)
     table.remove(data.activities, idx)
     if data.selected_activity == target then
         data.selected_activity = data.activities[1] or ""
+    end
+    if type(data.targets) == "table" then
+        data.targets[target] = nil
     end
     return true
 end
@@ -658,9 +824,76 @@ function M.buildSlicesForTotals(data, totals)
     return slices, grandTotal
 end
 
+-- Returns totals map for any day; includes live running seconds when `dayStr` is today.
+function M.totalsForDay(data, dayStr, now)
+    local ts = math.floor(now or os.time())
+    local today = M.dayKey(ts)
+    if not dayStr or dayStr == today then
+        return M.todayTotals(data, ts)
+    end
+    local out = {}
+    local log = data.daily_logs[dayStr]
+    if type(log) == "table" then
+        for act, sec in pairs(log) do
+            if sec and sec > 0 then
+                out[act] = sec
+            end
+        end
+    end
+    return out
+end
+
+-- Returns ordered slice records for any day.
+function M.slicesForDay(data, dayStr, now)
+    return M.buildSlicesForTotals(data, M.totalsForDay(data, dayStr, now))
+end
+
 -- Returns ordered slice records for today (including any live uncommitted running segment).
 function M.buildSlices(data, now)
     return M.buildSlicesForTotals(data, M.todayTotals(data, now))
+end
+
+-- Aggregates a Monday-Sunday week summary for the 7 horizontal bars & breakdown.
+function M.weekSummary(data, weekInfo, now)
+    local ts = math.floor(now or os.time())
+    local today = M.dayKey(ts)
+    local weekTotals = {}
+    local dayEntries = {}
+    local maxDayTotal = 0
+
+    for _, d in ipairs(weekInfo.days) do
+        local dayTotals = M.totalsForDay(data, d.day, ts)
+        local slices, total = M.buildSlicesForTotals(data, dayTotals)
+        local met, hasTargets = false, false
+        if d.day <= today then
+            met, hasTargets = M.dayMeetsTargets(data, d.day, ts)
+        end
+        if total > maxDayTotal then
+            maxDayTotal = total
+        end
+        for act, sec in pairs(dayTotals) do
+            weekTotals[act] = (weekTotals[act] or 0) + sec
+        end
+        table.insert(dayEntries, {
+            day = d.day,
+            label = d.label,
+            shortDate = d.shortDate,
+            slices = slices,
+            total = total,
+            met = met,
+            hasTargets = hasTargets,
+            isToday = (d.day == today),
+            isFuture = (d.day > today),
+        })
+    end
+
+    local weekSlices, grandTotal = M.buildSlicesForTotals(data, weekTotals)
+    return {
+        days = dayEntries,
+        slices = weekSlices,
+        grandTotal = grandTotal,
+        maxDayTotal = maxDayTotal,
+    }
 end
 
 -- Computes integer segment widths summing exactly to the usable stacked-bar width.

@@ -1,8 +1,8 @@
 id = "zharfanfw/daybar"
 name = "daybar"
-version = "0.2.0"
+version = "0.3.0"
 plugin_api = 43
-description = "Local-first daily activity tracker with native stacked bar chart, manual time entry, and nightly image export."
+description = "Local-first daily activity tracker with native stacked bars, weekly recap, targets, streak, and nightly PNG export."
 author = "zharfanfw"
 license = "MIT"
 icon = "chart-bar"
@@ -23,8 +23,8 @@ entry = "widget.luau"
 [[panel]]
 id = "panel"
 entry = "panel.luau"
-width = 660
-height = 445
+width = 680
+height = 500
 
 [[service]]
 id = "exporter"

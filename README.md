@@ -1,9 +1,10 @@
 # daybar
 
 Local-first daily activity tracker for **Noctalia Shell v5+** (`plugin_api = 43`).
-Track daily study and work sessions from the top bar with a 100% native stacked
-bar chart, manual time entry, and automatic nightly recap image exports
-(`YYYY-MM-DD.png`) so you never miss a day.
+Track daily study and work sessions from the top bar with native stacked daily
+and weekly bars, optional daily minimum targets and global streak, past-day
+editing, manual time entry, and nightly PNG recap exports (`YYYY-MM-DD.png` /
+`YYYY-WXX.png`).
 
 ![daybar preview](thumbnail.webp)
 
@@ -16,7 +17,7 @@ bar chart, manual time entry, and automatic nightly recap image exports
 
 ## Requirements
 
-- Install `rsvg-convert` (`librsvg`) on `PATH` to rasterize daily recap cards into crisp `@2x` PNG images. If `rsvg-convert` is unavailable, `daybar` falls back to saving vector SVG cards (`YYYY-MM-DD.svg`).
+- Install `rsvg-convert` (`librsvg`) on `PATH` to rasterize daily and weekly recap cards into crisp `@2x` PNG images. If `rsvg-convert` is unavailable, `daybar` falls back to saving vector SVG cards.
 
 ## Usage
 
@@ -52,8 +53,8 @@ Mod+Shift+T { spawn "noctalia" "msg" "panel-toggle" "zharfanfw/daybar:panel"; }
 
 1. Set **Export folder** in **Settings → Plugins → daybar**.
 2. Inside the panel, toggle **`Auto 23:59`** to **ON**.
-3. The background `exporter` service saves `YYYY-MM-DD.png` at **`23:59`** local time (using a live snapshot without interrupting running sessions) and automatically catches up any past days in `daily_logs` that were missed while sleeping or powered off.
-4. Click **`Export now`** anytime to immediately save today's recap card.
+3. The background `exporter` service saves `YYYY-MM-DD.png` at **`23:59`** local time (live snapshot without interrupting running sessions) and automatically catches up any past days in `daily_logs` that were missed or edited later.
+4. Click **`Export day`** in `Day` mode (or **`Export week`** in `Week` mode) anytime to immediately save the currently viewed recap card.
 
 ### Controls
 
@@ -61,27 +62,30 @@ Mod+Shift+T { spawn "noctalia" "msg" "panel-toggle" "zharfanfw/daybar:panel"; }
 | --- | --- | --- |
 | Bar widget (`widget`) | Left click | Toggle the `daybar` panel |
 | Bar widget (`widget`) | Right click | Pause / resume active session (opens panel if idle) |
-| Panel (`panel`) | Click activity | Select activity (stops and commits previous session if switching) |
-| Panel (`panel`) | `start` / `resume` | Start or resume selected activity |
+| Panel (`panel`) | `Day` / `Week` | Switch between single-day stacked bar and Monday–Sunday weekly overview (click any day row to open it) |
+| Panel (`panel`) | `<` / `Today` / `>` | Browse past days or weeks and jump back to today |
+| Panel (`panel`) | Click activity | Select activity (stops and commits previous session if switching on today) |
+| Panel (`panel`) | `start` / `resume` | Start or resume selected activity (today only) |
 | Panel (`panel`) | `pause` | Commit elapsed seconds and pause current session |
 | Panel (`panel`) | `stop` | Commit elapsed seconds and return to `IDLE` |
-| Panel (`panel`) | `refresh` (reset) | Reset the selected activity's total for today back to `0s` (with inline confirmation; past days are preserved) |
-| Panel (`panel`) | `+ add activities` | Add a new activity (max 8, case-insensitive unique) |
-| Panel (`panel`) | `+ time` | Log manual duration to the selected activity (`45`, `45m`, `55m 39s`, `1h 30m`, `1:30` as `H:MM`, `0:55:39` as `H:MM:SS`, `90s`), with one-click `Undo` feedback |
+| Panel (`panel`) | `refresh` (reset) | Reset the selected activity on the viewed day to `0s` (with inline confirmation) |
+| Panel (`panel`) | `+ activity` | Add a new activity (max 8, case-insensitive unique) |
+| Panel (`panel`) | `+ time` | Log manual duration to the selected activity on the viewed day (`45`, `45m`, `55m 39s`, `1h 30m`, `1:30`, `0:55:39`, `90s`) with one-click `Undo` |
+| Panel (`panel`) | `target` | Set optional daily minimum target for the selected activity (`0`/`clear` removes it); meeting all configured targets counts toward the global daily streak |
 | Panel (`panel`) | `×` | Remove activity (inline confirmation, commits if active) |
 | Panel (`panel`) | `Auto 23:59` | Toggle automatic nightly + catch-up image export |
-| Panel (`panel`) | `Export now` | Immediately export today's recap card |
+| Panel (`panel`) | `Export day` / `Export week` | Immediately export the viewed day or week recap card |
 
 ## Settings
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `export_dir` | `folder` | `""` | Directory where daily recap images (`YYYY-MM-DD.png`) are saved automatically at `23:59` or via `Export now`. |
+| `export_dir` | `folder` | `""` | Directory where daily and weekly recap images (`YYYY-MM-DD.png` / `YYYY-WXX.png`) are saved. |
 
 ## Notes
 
 - **Network requests:** None.
-- **External processes:** Spawns `rsvg-convert` (argv array, no shell) only when exporting a daily recap card to convert the generated SVG card into PNG. Falls back to saving SVG directly if unavailable.
-- **Filesystem writes:** `data.json` and `export_state.json` (plus temporary `.tmp` / `export_<date>.svg` files) inside `noctalia.pluginDataDir()`, and `YYYY-MM-DD.png` (or `.svg` fallback) inside the user-selected `export_dir`.
+- **External processes:** Spawns `rsvg-convert` (argv array, no shell) only when exporting a recap card to convert the generated SVG into PNG. Falls back to saving SVG directly if unavailable.
+- **Filesystem writes:** `data.json` and `export_state.json` (plus temporary `.tmp` / `export_<name>.svg` files) inside `noctalia.pluginDataDir()`, and `YYYY-MM-DD.png` / `YYYY-WXX.png` (or `.svg` fallback) inside `export_dir`.
 - **Restart-safe & midnight-aware:** Active sessions persist Unix epoch timestamps in `data.json`, so reloading Noctalia or Niri never resets a running timer. Sessions crossing local midnight (`00:00`) split automatically across `daily_logs` entries.
 - **License:** MIT — see [LICENSE](LICENSE).

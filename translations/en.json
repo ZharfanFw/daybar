@@ -1,12 +1,12 @@
 {
   "plugin": {
     "name": "daybar",
-    "description": "Local-first daily activity tracker with native stacked bar chart, manual time entry, and nightly image export."
+    "description": "Local-first daily activity tracker with native stacked bars, weekly recap, targets, streak, and nightly PNG export."
   },
   "settings": {
     "export_dir": {
       "label": "Export folder",
-      "description": "Directory where daily recap images (YYYY-MM-DD.png) are saved automatically at 23:59 or when clicking Export now."
+      "description": "Directory where daily and weekly recap images (YYYY-MM-DD.png / YYYY-WXX.png) are saved."
     }
   }
 }

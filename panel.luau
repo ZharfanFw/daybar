@@ -1,17 +1,21 @@
 --!nonstrict
 -- Two-column panel UI for Noctalia v5 daybar.
--- Left: 100% native stacked bar chart + live breakdown list (zero SVG, zero flicker).
--- Right: "+ add activities" inline input, start/pause/stop controls, and activity list.
+-- Left: Day / Week native stacked bars, streak badge, targets, and image export controls.
+-- Right: "+ activity" / "+ time" / "target" inline input, session controls, reset/undo, and activity list.
 
 local tracker = require("./lib/tracker.luau")
 local exporter = require("./lib/export.luau")
 
-local BAR_WIDTH = 264
+local BAR_WIDTH = 282
+local LEFT_COL_WIDTH = 296
 local isOpen = false
-local inputMode = nil -- nil | "activity" | "time"
+local viewMode = "day" -- "day" | "week"
+local viewedDay = nil -- nil means follow Today dynamically; "YYYY-MM-DD" when browsing history
+local inputMode = nil -- nil | "activity" | "time" | "target"
 local inputText = ""
 local inputSeed = 0
 local errorMessage = ""
+local noticeMessage = ""
 local exportStatus = ""
 local exportStatusIsError = false
 local exporting = false
@@ -21,6 +25,10 @@ local lastManualAdd = nil -- { activity = string, seconds = number, day = string
 local lastRenderedSec = -1
 
 local render
+
+local function activeDay(now)
+    return viewedDay or tracker.dayKey(now)
+end
 
 local function syncTick(state)
     local running = isOpen and state == "running"
@@ -36,12 +44,20 @@ local function closeInlineInput()
     errorMessage = ""
 end
 
+local function clearTransientNotices()
+    confirmDelete = nil
+    confirmReset = false
+    errorMessage = ""
+    noticeMessage = ""
+end
+
 local function submitNewActivity(rawText)
     local ok, err = tracker.apply(function(fresh)
         return tracker.addActivity(fresh, rawText)
     end)
     if ok then
         closeInlineInput()
+        noticeMessage = ""
         inputSeed = inputSeed + 1
     else
         errorMessage = err or "Unable to add activity"
@@ -50,10 +66,11 @@ local function submitNewActivity(rawText)
 end
 
 local function submitAddTime(rawDuration)
+    local targetDay = activeDay(os.time())
     local addedActivity, addedSeconds, addedDay
     local ok, err = tracker.apply(function(fresh, now)
         local target = fresh.selected_activity
-        local resOk, resErr, secs, day = tracker.addTime(fresh, target, rawDuration, now)
+        local resOk, resErr, secs, day = tracker.addTime(fresh, target, rawDuration, now, targetDay)
         if resOk then
             addedActivity = target
             addedSeconds = secs
@@ -64,6 +81,7 @@ local function submitAddTime(rawDuration)
     if ok then
         closeInlineInput()
         confirmReset = false
+        noticeMessage = ""
         lastManualAdd = {
             activity = addedActivity,
             seconds = addedSeconds,
@@ -76,109 +94,37 @@ local function submitAddTime(rawDuration)
     render()
 end
 
-local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
-    local barInnerWidth = BAR_WIDTH - 6
-    local barGap = 2
-    local barChildren = {}
-
-    if grandTotal <= 0 or #slices == 0 then
-        table.insert(barChildren, ui.label({
-            key = "bar_empty_lbl",
-            text = "No time logged yet",
-            fontSize = 11,
-            color = onSurface,
-            opacity = 0.65,
-        }))
-    else
-        local segWidths = tracker.computeSegmentWidths(slices, barInnerWidth, barGap)
-        for i, sl in ipairs(slices) do
-            local pct = math.floor(sl.ratio * 100 + 0.5)
-            table.insert(barChildren, ui.box({
-                key = "seg_" .. sl.name,
-                width = segWidths[i],
-                height = 22,
-                radius = 5,
-                fill = sl.color,
-                tooltip = string.format("%s · %s (%d%%)", sl.name, tracker.formatHuman(sl.seconds), pct),
-            }))
+local function submitSetTarget(rawDuration)
+    local targetAct, targetSecs
+    local ok, err = tracker.apply(function(fresh)
+        targetAct = fresh.selected_activity
+        local resOk, resErr, secs = tracker.setTarget(fresh, targetAct, rawDuration)
+        if resOk then
+            targetSecs = secs
         end
+        return resOk, resErr
+    end)
+    if ok then
+        closeInlineInput()
+        if targetSecs and targetSecs > 0 then
+            noticeMessage = string.format("Target %s: %s/day", targetAct, tracker.formatHuman(targetSecs))
+        else
+            noticeMessage = string.format("Target cleared for %s", tostring(targetAct))
+        end
+        inputSeed = inputSeed + 1
+    else
+        errorMessage = err or "Unable to set target"
     end
+    render()
+end
 
-    local breakdownRows = {}
-    for _, sl in ipairs(slices) do
-        local pct = math.floor(sl.ratio * 100 + 0.5)
-        local fillWidth = math.min(BAR_WIDTH, math.max(4, math.floor(sl.ratio * BAR_WIDTH + 0.5)))
-
-        table.insert(breakdownRows, ui.column({
-            key = "bd_" .. sl.name,
-            width = BAR_WIDTH,
-            gap = 4,
-        }, {
-            ui.row({ width = BAR_WIDTH, align = "center", justify = "space_between" }, {
-                ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
-                    ui.box({ width = 8, height = 8, radius = 4, fill = sl.color }),
-                    ui.label({ key = "bd_name_" .. sl.name, text = sl.name, fontSize = 12, color = onSurface }),
-                }),
-                ui.row({ gap = 8, align = "center" }, {
-                    ui.label({
-                        key = "bd_dur_" .. sl.name,
-                        text = tracker.formatHuman(sl.seconds),
-                        fontSize = 12,
-                        fontWeight = "bold",
-                        color = onSurface,
-                    }),
-                    ui.label({
-                        key = "bd_pct_" .. sl.name,
-                        text = string.format("%d%%", pct),
-                        fontSize = 11,
-                        color = onSurface,
-                        opacity = 0.65,
-                    }),
-                }),
-            }),
-            ui.row({ width = BAR_WIDTH, height = 5, radius = 3, fill = surfaceVar, align = "center" }, {
-                ui.box({ key = "bd_fill_" .. sl.name, width = fillWidth, height = 5, radius = 3, fill = sl.color }),
-            }),
-        }))
-    end
-
-    if #breakdownRows == 0 then
-        table.insert(breakdownRows, ui.label({
-            key = "bd_empty",
-            text = "Pick an activity on the right and press start to track your day.",
-            fontSize = 11,
-            color = onSurface,
-            opacity = 0.65,
-        }))
-    end
-
+local function buildExportFooter(effectiveDay, today)
     local autoEnabled = exporter.isAutoExportEnabled()
     local exportDir = exporter.exportDir()
-    local leftChildren = {
-        ui.row({ key = "today_row", width = BAR_WIDTH, align = "center", justify = "space_between" }, {
-            ui.label({ key = "today_title", text = "Today", fontSize = 14, fontWeight = "bold", color = "primary" }),
-            ui.label({
-                key = "today_total",
-                text = tracker.formatHuman(grandTotal),
-                fontSize = 13,
-                fontWeight = "bold",
-                color = onSurface,
-                opacity = 0.9,
-            }),
-        }),
-        ui.row({
-            key = "stacked_bar",
-            width = BAR_WIDTH,
-            height = 28,
-            radius = 8,
-            fill = surfaceVar,
-            padding = 3,
-            gap = barGap,
-            align = "center",
-            justify = (grandTotal <= 0) and "center" or "start",
-        }, barChildren),
-        ui.separator({ key = "left_sep", width = BAR_WIDTH }),
-        ui.column({ key = "breakdown_col", width = BAR_WIDTH, gap = 10, align = "start" }, breakdownRows),
+    local isWeek = (viewMode == "week")
+    local exportLabel = exporting and "Saving..." or (isWeek and "Export week" or "Export day")
+
+    local rows = {
         ui.separator({ key = "left_export_sep", width = BAR_WIDTH }),
         ui.row({ key = "export_controls_row", width = BAR_WIDTH, gap = 6, align = "center" }, {
             ui.button({
@@ -213,18 +159,21 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
             }),
             ui.button({
                 key = "export_now_btn",
-                text = exporting and "Saving..." or "Export now",
+                text = exportLabel,
                 variant = "outline",
                 controlSize = "sm",
                 enabled = not exporting,
-                tooltip = "Save today's recap card right now",
+                tooltip = isWeek
+                    and "Save the displayed week's recap card"
+                    or ("Save recap card for " .. effectiveDay),
                 onClick = function()
                     exporting = true
                     exportStatus = ""
                     exportStatusIsError = false
                     render()
                     local now = os.time()
-                    exporter.exportDay(tracker.dayKey(now), now, function(ok, filename, err)
+                    local target = (effectiveDay <= today) and effectiveDay or today
+                    local onDone = function(ok, filename, err)
                         exporting = false
                         if ok then
                             exportStatus = err
@@ -238,11 +187,364 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
                         if isOpen then
                             render()
                         end
-                    end)
+                    end
+                    if isWeek then
+                        exporter.exportWeek(target, now, onDone)
+                    else
+                        exporter.exportDay(target, now, onDone)
+                    end
                 end,
             }),
         }),
     }
+
+    return rows
+end
+
+local function buildDayContent(slices, grandTotal, targets, surfaceVar, onSurface, effectiveDay, today)
+    local barInnerWidth = BAR_WIDTH - 6
+    local barGap = 2
+    local barChildren = {}
+
+    if grandTotal <= 0 or #slices == 0 then
+        table.insert(barChildren, ui.label({
+            key = "bar_empty_lbl",
+            text = "No time logged",
+            fontSize = 11,
+            color = onSurface,
+            opacity = 0.65,
+        }))
+    else
+        local segWidths = tracker.computeSegmentWidths(slices, barInnerWidth, barGap)
+        for i, sl in ipairs(slices) do
+            local pct = math.floor(sl.ratio * 100 + 0.5)
+            table.insert(barChildren, ui.box({
+                key = "seg_" .. sl.name,
+                width = segWidths[i],
+                height = 22,
+                radius = 5,
+                fill = sl.color,
+                tooltip = string.format("%s · %s (%d%%)", sl.name, tracker.formatHuman(sl.seconds), pct),
+            }))
+        end
+    end
+
+    local breakdownRows = {}
+    for _, sl in ipairs(slices) do
+        local pct = math.floor(sl.ratio * 100 + 0.5)
+        local fillWidth = math.min(BAR_WIDTH, math.max(4, math.floor(sl.ratio * BAR_WIDTH + 0.5)))
+        local targetSec = tonumber(targets[sl.name]) or 0
+        local durText = tracker.formatHuman(sl.seconds)
+        local metTarget = false
+        if targetSec > 0 then
+            metTarget = (sl.seconds >= targetSec)
+            durText = string.format("%s / %s%s", durText, tracker.formatHuman(targetSec), metTarget and " ✓" or "")
+        end
+
+        table.insert(breakdownRows, ui.column({
+            key = "bd_" .. sl.name,
+            width = BAR_WIDTH,
+            gap = 4,
+        }, {
+            ui.row({ key = "bd_top_" .. sl.name, width = BAR_WIDTH, align = "center", justify = "space_between" }, {
+                ui.row({ key = "bd_lhs_" .. sl.name, gap = 6, align = "center", flexGrow = 1 }, {
+                    ui.box({ key = "bd_dot_" .. sl.name, width = 8, height = 8, radius = 4, fill = sl.color }),
+                    ui.label({ key = "bd_name_" .. sl.name, text = sl.name, fontSize = 12, color = onSurface }),
+                }),
+                ui.row({ key = "bd_rhs_" .. sl.name, gap = 6, align = "center" }, {
+                    ui.label({
+                        key = "bd_dur_" .. sl.name,
+                        text = durText,
+                        fontSize = 11.5,
+                        fontWeight = "bold",
+                        color = metTarget and "#9ece6a" or onSurface,
+                    }),
+                    ui.label({
+                        key = "bd_pct_" .. sl.name,
+                        text = string.format("%d%%", pct),
+                        fontSize = 11,
+                        color = onSurface,
+                        opacity = 0.65,
+                    }),
+                }),
+            }),
+            ui.row({ key = "bd_track_" .. sl.name, width = BAR_WIDTH, height = 5, radius = 3, fill = surfaceVar, align = "center" }, {
+                ui.box({ key = "bd_fill_" .. sl.name, width = fillWidth, height = 5, radius = 3, fill = sl.color }),
+            }),
+        }))
+    end
+
+    if #breakdownRows == 0 then
+        local msg = (effectiveDay == today)
+            and "Pick an activity on the right and press start to track your day."
+            or ("No time logged on " .. effectiveDay .. ". Use + time on the right to add it.")
+        table.insert(breakdownRows, ui.label({
+            key = "bd_empty",
+            text = msg,
+            fontSize = 11,
+            color = onSurface,
+            opacity = 0.65,
+        }))
+    end
+
+    return {
+        ui.row({
+            key = "stacked_bar",
+            width = BAR_WIDTH,
+            height = 28,
+            radius = 8,
+            fill = surfaceVar,
+            padding = 3,
+            gap = barGap,
+            align = "center",
+            justify = (grandTotal <= 0) and "center" or "start",
+        }, barChildren),
+        ui.separator({ key = "left_sep", width = BAR_WIDTH }),
+        ui.column({ key = "breakdown_col", width = BAR_WIDTH, gap = 9, align = "start" }, breakdownRows),
+    }
+end
+
+local function buildWeekContent(summary, surfaceVar, onSurface)
+    local labelW = 62
+    local totalW = 66
+    local trackW = BAR_WIDTH - labelW - totalW - 12
+    local maxDay = math.max(1, summary.maxDayTotal or 0)
+    local dayRows = {}
+
+    for _, entry in ipairs(summary.days) do
+        local barChildren = {}
+        if entry.total > 0 and #entry.slices > 0 then
+            local fillTotalW = math.max(6, math.floor((entry.total / maxDay) * (trackW - 4) + 0.5))
+            local segWidths = tracker.computeSegmentWidths(entry.slices, fillTotalW, 1)
+            for j, sl in ipairs(entry.slices) do
+                table.insert(barChildren, ui.box({
+                    key = "wseg_" .. entry.day .. "_" .. sl.name,
+                    width = segWidths[j],
+                    height = 12,
+                    radius = 3,
+                    fill = sl.color,
+                }))
+            end
+        end
+
+        local totText = (entry.total > 0) and tracker.formatHuman(entry.total) or "—"
+        if entry.hasTargets and entry.met then
+            totText = totText .. " ✓"
+        end
+
+        local dayKey = entry.day
+        table.insert(dayRows, ui.row({ key = "wrow_" .. dayKey, width = BAR_WIDTH, gap = 6, align = "center" }, {
+            ui.button({
+                key = "wbtn_" .. dayKey,
+                text = string.format("%s %s", entry.label, entry.shortDate),
+                variant = entry.isToday and "secondary" or "ghost",
+                controlSize = "sm",
+                width = labelW,
+                contentAlign = "start",
+                enabled = not entry.isFuture,
+                tooltip = entry.isFuture and "Future day" or ("View " .. dayKey),
+                onClick = function()
+                    viewMode = "day"
+                    viewedDay = entry.isToday and nil or dayKey
+                    clearTransientNotices()
+                    render()
+                end,
+            }),
+            ui.row({
+                key = "wtrack_" .. dayKey,
+                width = trackW,
+                height = 16,
+                radius = 4,
+                fill = surfaceVar,
+                padding = 2,
+                gap = 1,
+                align = "center",
+            }, barChildren),
+            ui.label({
+                key = "wtot_" .. dayKey,
+                text = totText,
+                fontSize = 10.5,
+                width = totalW,
+                fontWeight = (entry.total > 0) and "bold" or "normal",
+                color = (entry.hasTargets and entry.met) and "#9ece6a" or onSurface,
+                opacity = (entry.total > 0) and 0.92 or 0.42,
+            }),
+        }))
+    end
+
+    local summaryRows = {}
+    for i, sl in ipairs(summary.slices) do
+        if i <= 4 then
+            local pct = math.floor(sl.ratio * 100 + 0.5)
+            table.insert(summaryRows, ui.row({ key = "wsum_" .. sl.name, width = BAR_WIDTH, align = "center", justify = "space_between" }, {
+                ui.row({ key = "wsum_lhs_" .. sl.name, gap = 6, align = "center", flexGrow = 1 }, {
+                    ui.box({ key = "wsum_dot_" .. sl.name, width = 7, height = 7, radius = 4, fill = sl.color }),
+                    ui.label({ key = "wsum_name_" .. sl.name, text = sl.name, fontSize = 11.5, color = onSurface }),
+                }),
+                ui.label({
+                    key = "wsum_val_" .. sl.name,
+                    text = string.format("%s (%d%%)", tracker.formatHuman(sl.seconds), pct),
+                    fontSize = 11.5,
+                    color = onSurface,
+                    opacity = 0.82,
+                }),
+            }))
+        end
+    end
+
+    if #summaryRows == 0 then
+        table.insert(summaryRows, ui.label({
+            key = "wsum_empty",
+            text = "No time logged this week.",
+            fontSize = 11,
+            color = onSurface,
+            opacity = 0.65,
+        }))
+    end
+
+    return {
+        ui.column({ key = "week_days_col", width = BAR_WIDTH, gap = 4, align = "start" }, dayRows),
+        ui.separator({ key = "left_week_sep", width = BAR_WIDTH }),
+        ui.column({ key = "week_summary_col", width = BAR_WIDTH, gap = 5, align = "start" }, summaryRows),
+    }
+end
+
+local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSurface)
+    local streak, _, hasTargets = tracker.globalStreak(data, now)
+    local targets = tracker.activeTargets(data)
+    local isWeek = (viewMode == "week")
+
+    local headerTotal
+    local navLabel
+    local canGoNext
+    local bodyNodes
+
+    if isWeek then
+        local info = tracker.weekInfo(effectiveDay)
+        local curWeek = tracker.weekInfo(today)
+        local summary = tracker.weekSummary(data, info, now)
+        headerTotal = tracker.formatHuman(summary.grandTotal)
+        navLabel = info.rangeLabel
+        canGoNext = (info.startDay < curWeek.startDay)
+        bodyNodes = buildWeekContent(summary, surfaceVar, onSurface)
+    else
+        local slices, grandTotal = tracker.slicesForDay(data, effectiveDay, now)
+        headerTotal = tracker.formatHuman(grandTotal)
+        navLabel = (effectiveDay == today) and "Today" or effectiveDay
+        canGoNext = (effectiveDay < today)
+        bodyNodes = buildDayContent(slices, grandTotal, targets, surfaceVar, onSurface, effectiveDay, today)
+    end
+
+    local modeChildren = {
+        ui.button({
+            key = "mode_day_btn_" .. (isWeek and "off" or "on"),
+            text = "Day",
+            variant = (not isWeek) and "primary" or "ghost",
+            selected = not isWeek,
+            controlSize = "sm",
+            onClick = function()
+                viewMode = "day"
+                render()
+            end,
+        }),
+        ui.button({
+            key = "mode_week_btn_" .. (isWeek and "on" or "off"),
+            text = "Week",
+            variant = isWeek and "primary" or "ghost",
+            selected = isWeek,
+            controlSize = "sm",
+            onClick = function()
+                viewMode = "week"
+                confirmReset = false
+                render()
+            end,
+        }),
+    }
+
+    if hasTargets and streak > 0 then
+        table.insert(modeChildren, ui.label({
+            key = "streak_badge",
+            text = string.format("%dd streak", streak),
+            fontSize = 11,
+            fontWeight = "bold",
+            color = "#e0af68",
+        }))
+    end
+
+    local leftChildren = {
+        ui.row({ key = "left_mode_row", width = BAR_WIDTH, align = "center", justify = "space_between" }, {
+            ui.row({ key = "mode_toggle_row", gap = 4, align = "center" }, modeChildren),
+            ui.label({
+                key = "period_total",
+                text = headerTotal,
+                fontSize = 13,
+                fontWeight = "bold",
+                color = onSurface,
+                opacity = 0.92,
+            }),
+        }),
+        ui.row({ key = "left_nav_row", width = BAR_WIDTH, gap = 4, align = "center" }, {
+            ui.button({
+                key = "nav_prev_btn",
+                glyph = "chevron-left",
+                variant = "ghost",
+                controlSize = "sm",
+                tooltip = isWeek and "Previous week" or "Previous day",
+                onClick = function()
+                    viewedDay = tracker.shiftDay(effectiveDay, isWeek and -7 or -1)
+                    clearTransientNotices()
+                    render()
+                end,
+            }),
+            ui.label({
+                key = "nav_label",
+                text = navLabel,
+                fontSize = 12,
+                fontWeight = "bold",
+                color = "primary",
+                flexGrow = 1,
+            }),
+            ui.button({
+                key = "nav_today_btn",
+                text = "Today",
+                variant = "ghost",
+                controlSize = "sm",
+                enabled = canGoNext,
+                opacity = canGoNext and 1.0 or 0.35,
+                tooltip = "Jump back to today",
+                onClick = function()
+                    viewedDay = nil
+                    clearTransientNotices()
+                    render()
+                end,
+            }),
+            ui.button({
+                key = "nav_next_btn",
+                glyph = "chevron-right",
+                variant = "ghost",
+                controlSize = "sm",
+                enabled = canGoNext,
+                tooltip = isWeek and "Next week" or "Next day",
+                onClick = function()
+                    local nextDay = tracker.shiftDay(effectiveDay, isWeek and 7 or 1)
+                    if nextDay >= today then
+                        viewedDay = nil
+                    else
+                        viewedDay = nextDay
+                    end
+                    clearTransientNotices()
+                    render()
+                end,
+            }),
+        }),
+    }
+
+    for _, node in ipairs(bodyNodes) do
+        table.insert(leftChildren, node)
+    end
+    for _, node in ipairs(buildExportFooter(effectiveDay, today)) do
+        table.insert(leftChildren, node)
+    end
 
     if exportStatus ~= "" then
         table.insert(leftChildren, ui.label({
@@ -254,17 +556,27 @@ local function buildDayBar(slices, grandTotal, surfaceVar, onSurface)
         }))
     end
 
-    return ui.column({ key = "left_column", width = 282, gap = 12, align = "start" }, leftChildren)
+    return ui.column({ key = "left_column", width = LEFT_COL_WIDTH, gap = 9, align = "start" }, leftChildren)
 end
 
-local function buildAddSection(data)
-    if inputMode == "activity" or inputMode == "time" then
-        local isTime = (inputMode == "time")
+local function buildAddSection(data, effectiveDay, today)
+    if inputMode == "activity" or inputMode == "time" or inputMode == "target" then
         local target = data.selected_activity or ""
-        local placeholder = isTime
-            and string.format("Add to %s (45m, 1h 30m, 0:55:39)", target ~= "" and target or "activity")
-            or "New activity name..."
-        local submit = isTime and submitAddTime or submitNewActivity
+        local placeholder, submit, submitText
+        if inputMode == "time" then
+            local suffix = (effectiveDay ~= today) and (" · " .. effectiveDay) or ""
+            placeholder = string.format("Add to %s%s (45m, 0:55:39)", target ~= "" and target or "activity", suffix)
+            submit = submitAddTime
+            submitText = "Add"
+        elseif inputMode == "target" then
+            placeholder = string.format("Daily min for %s (30m, 0=clear)", target ~= "" and target or "activity")
+            submit = submitSetTarget
+            submitText = "Set"
+        else
+            placeholder = "New activity name..."
+            submit = submitNewActivity
+            submitText = "Add"
+        end
 
         return ui.column({ key = "add_inline_col", gap = 6 }, {
             ui.row({ key = "add_inline_row", gap = 6, align = "center" }, {
@@ -285,7 +597,7 @@ local function buildAddSection(data)
                 }),
                 ui.button({
                     key = "inline_submit_btn",
-                    text = "Add",
+                    text = submitText,
                     variant = "primary",
                     controlSize = "sm",
                     onClick = function()
@@ -310,8 +622,8 @@ local function buildAddSection(data)
     local atLimit = #data.activities >= tracker.MAX_ACTIVITIES
     local hasSelected = (data.selected_activity ~= nil and data.selected_activity ~= "")
     local addLabel = atLimit
-        and string.format("Max %d/%d activities", #data.activities, tracker.MAX_ACTIVITIES)
-        or string.format("+ add activities (%d/%d)", #data.activities, tracker.MAX_ACTIVITIES)
+        and string.format("Max %d/%d", #data.activities, tracker.MAX_ACTIVITIES)
+        or string.format("+ activity (%d/%d)", #data.activities, tracker.MAX_ACTIVITIES)
 
     return ui.row({ key = "add_buttons_row", gap = 6, align = "center" }, {
         ui.button({
@@ -325,10 +637,8 @@ local function buildAddSection(data)
             tooltip = atLimit and "Remove an activity before adding a new one" or "Add a new activity",
             onClick = function()
                 inputMode = "activity"
-                confirmDelete = nil
-                confirmReset = false
+                clearTransientNotices()
                 inputText = ""
-                errorMessage = ""
                 inputSeed = inputSeed + 1
                 render()
             end,
@@ -340,14 +650,29 @@ local function buildAddSection(data)
             controlSize = "sm",
             enabled = hasSelected,
             tooltip = hasSelected
-                and ("Add manual time to " .. data.selected_activity)
+                and string.format("Add manual time to %s on %s", data.selected_activity, effectiveDay)
                 or "Select an activity first",
             onClick = function()
                 inputMode = "time"
-                confirmDelete = nil
-                confirmReset = false
+                clearTransientNotices()
                 inputText = ""
-                errorMessage = ""
+                inputSeed = inputSeed + 1
+                render()
+            end,
+        }),
+        ui.button({
+            key = "open_target_btn",
+            text = "target",
+            variant = "outline",
+            controlSize = "sm",
+            enabled = hasSelected,
+            tooltip = hasSelected
+                and ("Set daily minimum target for " .. data.selected_activity .. " (streak)")
+                or "Select an activity first",
+            onClick = function()
+                inputMode = "target"
+                clearTransientNotices()
+                inputText = ""
                 inputSeed = inputSeed + 1
                 render()
             end,
@@ -355,13 +680,18 @@ local function buildAddSection(data)
     })
 end
 
-local function buildControls(data, state, active, totals)
+local function buildControls(data, state, active, dayTotals, isPastDay, effectiveDay)
     local targetActivity = data.selected_activity
-    local isRunningSelected = (state == "running" and active and active.activity == targetActivity)
-    local canStart = (targetActivity ~= nil and targetActivity ~= "") and not isRunningSelected
-    local startLabel = (state == "paused" and active and active.activity == targetActivity) and "resume" or "start"
     local hasTarget = (targetActivity ~= nil and targetActivity ~= "")
-    local hasLoggedOrActive = hasTarget and ((totals[targetActivity] or 0) > 0 or (active and active.activity == targetActivity))
+    local isRunningSelected = (state == "running" and active and active.activity == targetActivity)
+    local canStart = (not isPastDay) and hasTarget and not isRunningSelected
+    local canPause = (not isPastDay) and (state == "running")
+    local canStop = (not isPastDay) and (state == "running" or state == "paused")
+    local startLabel = (state == "paused" and active and active.activity == targetActivity) and "resume" or "start"
+    local hasLoggedOrActive = hasTarget and (
+        (dayTotals[targetActivity] or 0) > 0
+        or ((not isPastDay) and active and active.activity == targetActivity)
+    )
 
     return ui.row({ key = "controls_row", gap = 6, align = "center" }, {
         ui.button({
@@ -388,7 +718,7 @@ local function buildControls(data, state, active, totals)
             variant = "outline",
             controlSize = "sm",
             flexGrow = 1,
-            enabled = (state == "running"),
+            enabled = canPause,
             onClick = function()
                 if tracker.apply(tracker.pause) then
                     errorMessage = ""
@@ -404,7 +734,7 @@ local function buildControls(data, state, active, totals)
             variant = "outline",
             controlSize = "sm",
             flexGrow = 1,
-            enabled = (state == "running" or state == "paused"),
+            enabled = canStop,
             onClick = function()
                 if tracker.apply(tracker.stop) then
                     errorMessage = ""
@@ -420,7 +750,7 @@ local function buildControls(data, state, active, totals)
             controlSize = "sm",
             enabled = hasLoggedOrActive,
             tooltip = hasTarget
-                and ("Reset " .. targetActivity .. " today to 0s")
+                and string.format("Reset %s on %s to 0s", targetActivity, effectiveDay)
                 or "Select an activity first",
             onClick = function()
                 confirmReset = not confirmReset
@@ -432,32 +762,45 @@ local function buildControls(data, state, active, totals)
     })
 end
 
-local function buildStatusRow(data, state, active, now, onSurface)
+local function buildStatusRow(data, state, active, now, onSurface, isPastDay, effectiveDay)
     local statusText
-    if active then
+    local dotColor
+    if isPastDay then
+        statusText = "PAST DAY · Editing " .. effectiveDay
+        dotColor = "tertiary"
+    elseif active then
         local clock = tracker.formatClock(tracker.sessionElapsed(data, now))
         local tag = (state == "running") and "RUNNING" or "PAUSED"
         statusText = string.format("%s · %s · %s", tag, active.activity, clock)
+        dotColor = (state == "running") and "primary" or "tertiary"
     else
         statusText = "IDLE · Select an activity and press start"
+        dotColor = "outline"
     end
 
-    local dotColor = (state == "running") and "primary" or ((state == "paused") and "tertiary" or "outline")
     return ui.row({ key = "status_row", gap = 6, align = "center" }, {
         ui.box({ key = "status_dot", width = 7, height = 7, radius = 4, fill = dotColor }),
         ui.label({ key = "status_label", text = statusText, fontSize = 11, color = onSurface, opacity = 0.85 }),
     })
 end
 
-local function buildActivityList(data, state, active, totals)
+local function buildActivityList(data, state, active, dayTotals, isPastDay, effectiveDay)
+    local targets = tracker.activeTargets(data)
     local rows = {}
     for _, name in ipairs(data.activities) do
         local actName = name
         local isSelected = (data.selected_activity == actName)
-        local isRunningThis = (active and active.state == "running" and active.activity == actName)
-        local isPausedThis = (active and active.state == "paused" and active.activity == actName)
-        local sec = totals[actName] or 0
-        local display = (sec > 0) and string.format("%s  (%s)", actName, tracker.formatHuman(sec)) or actName
+        local isRunningThis = (not isPastDay and active and active.state == "running" and active.activity == actName)
+        local isPausedThis = (not isPastDay and active and active.state == "paused" and active.activity == actName)
+        local sec = dayTotals[actName] or 0
+        local tgt = targets[actName]
+        local display = actName
+        if sec > 0 then
+            display = string.format("%s  (%s)", actName, tracker.formatHuman(sec))
+        end
+        if tgt and tgt > 0 then
+            display = string.format("%s · %s%s", display, tracker.formatHuman(tgt), sec >= tgt and " ✓" or "")
+        end
         local dotColor = tracker.colorForActivity(data, actName)
 
         if confirmDelete == actName then
@@ -488,7 +831,7 @@ local function buildActivityList(data, state, active, totals)
         else
             local isHighlighted = isRunningThis or isPausedThis or isSelected
             table.insert(rows, ui.row({ key = "act_row_" .. actName, gap = 6, align = "center" }, {
-                ui.box({ width = 8, height = 8, radius = 4, fill = dotColor }),
+                ui.box({ key = "act_dot_" .. actName, width = 8, height = 8, radius = 4, fill = dotColor }),
                 ui.button({
                     key = "act_btn_" .. actName .. (isHighlighted and "_on" or "_off"),
                     text = display,
@@ -497,16 +840,14 @@ local function buildActivityList(data, state, active, totals)
                     controlSize = "sm",
                     contentAlign = "start",
                     flexGrow = 1,
-                    tooltip = (state == "running" and not isRunningThis)
+                    tooltip = (not isPastDay and state == "running" and not isRunningThis)
                         and ("Stop current session & select " .. actName)
-                        or ("Select " .. actName),
+                        or ("Select " .. actName .. " (" .. effectiveDay .. ")"),
                     onClick = function()
                         tracker.apply(function(fresh, now)
                             return tracker.selectOrSwitch(fresh, actName, now)
                         end)
-                        confirmDelete = nil
-                        confirmReset = false
-                        errorMessage = ""
+                        clearTransientNotices()
                         render()
                     end,
                 }),
@@ -518,6 +859,7 @@ local function buildActivityList(data, state, active, totals)
                     tooltip = "Remove " .. actName,
                     onClick = function()
                         confirmDelete = actName
+                        confirmReset = false
                         render()
                     end,
                 }),
@@ -527,7 +869,8 @@ local function buildActivityList(data, state, active, totals)
 
     if #rows == 0 then
         table.insert(rows, ui.label({
-            text = "No activities yet. Click '+ add activities' above.",
+            key = "act_empty",
+            text = "No activities yet. Click '+ activity' above.",
             fontSize = 12,
             opacity = 0.7,
         }))
@@ -545,27 +888,57 @@ render = function()
 
     local now = os.time()
     lastRenderedSec = now
+    local today = tracker.dayKey(now)
+    if viewedDay and viewedDay >= today then
+        viewedDay = nil
+    end
+    local effectiveDay = activeDay(now)
+    local isPastDay = (effectiveDay < today)
+
     local data = tracker.load()
     local state = tracker.sessionState(data)
     local active = data.active_session
-    local totals = tracker.todayTotals(data, now)
-    local slices, grandTotal = tracker.buildSlices(data, now)
+    local dayTotals = tracker.totalsForDay(data, effectiveDay, now)
     local _, _, surfaceVar, onSurface = tracker.palette()
 
     syncTick(state)
 
     local rightChildren = {
-        buildAddSection(data),
-        buildControls(data, state, active, totals),
+        buildAddSection(data, effectiveDay, today),
+        buildControls(data, state, active, dayTotals, isPastDay, effectiveDay),
     }
+
+    if isPastDay then
+        table.insert(rightChildren, ui.row({ key = "past_day_banner", gap = 6, align = "center" }, {
+            ui.label({
+                key = "past_day_lbl",
+                text = "Editing " .. effectiveDay,
+                fontSize = 11,
+                color = "tertiary",
+                flexGrow = 1,
+            }),
+            ui.button({
+                key = "back_today_btn",
+                text = "Back to Today",
+                variant = "ghost",
+                controlSize = "sm",
+                onClick = function()
+                    viewedDay = nil
+                    clearTransientNotices()
+                    render()
+                end,
+            }),
+        }))
+    end
 
     if confirmReset and data.selected_activity and data.selected_activity ~= "" then
         local target = data.selected_activity
-        local targetSec = totals[target] or 0
+        local targetSec = dayTotals[target] or 0
+        local dayLabel = isPastDay and (" on " .. effectiveDay) or ""
         table.insert(rightChildren, ui.row({ key = "confirm_reset_row", gap = 6, align = "center" }, {
             ui.label({
                 key = "confirm_reset_lbl",
-                text = string.format('Reset "%s" (%s)?', target, tracker.formatHuman(targetSec)),
+                text = string.format('Reset "%s"%s (%s)?', target, dayLabel, tracker.formatHuman(targetSec)),
                 fontSize = 11,
                 color = "error",
                 flexGrow = 1,
@@ -577,10 +950,12 @@ render = function()
                 controlSize = "sm",
                 onClick = function()
                     tracker.apply(function(fresh, ts)
-                        return tracker.resetActivityToday(fresh, target, ts)
+                        return tracker.resetActivityToday(fresh, target, ts, effectiveDay)
                     end)
                     confirmReset = false
-                    lastManualAdd = nil
+                    if lastManualAdd and lastManualAdd.activity == target and lastManualAdd.day == effectiveDay then
+                        lastManualAdd = nil
+                    end
                     errorMessage = ""
                     render()
                 end,
@@ -600,10 +975,11 @@ render = function()
 
     if lastManualAdd then
         local entry = lastManualAdd
+        local dayTag = (entry.day ~= today) and (" (" .. entry.day .. ")") or ""
         table.insert(rightChildren, ui.row({ key = "undo_time_row", gap = 6, align = "center" }, {
             ui.label({
                 key = "undo_time_lbl",
-                text = string.format("Added %s to %s", tracker.formatHuman(entry.seconds), entry.activity),
+                text = string.format("Added %s to %s%s", tracker.formatHuman(entry.seconds), entry.activity, dayTag),
                 fontSize = 11,
                 color = onSurface,
                 opacity = 0.85,
@@ -637,7 +1013,16 @@ render = function()
         }))
     end
 
-    table.insert(rightChildren, buildStatusRow(data, state, active, now, onSurface))
+    table.insert(rightChildren, buildStatusRow(data, state, active, now, onSurface, isPastDay, effectiveDay))
+
+    if noticeMessage ~= "" then
+        table.insert(rightChildren, ui.label({
+            key = "notice_label",
+            text = noticeMessage,
+            fontSize = 11,
+            color = "primary",
+        }))
+    end
 
     if errorMessage ~= "" then
         table.insert(rightChildren, ui.label({
@@ -649,12 +1034,12 @@ render = function()
     end
 
     table.insert(rightChildren, ui.separator({ key = "right_sep" }))
-    table.insert(rightChildren, buildActivityList(data, state, active, totals))
+    table.insert(rightChildren, buildActivityList(data, state, active, dayTotals, isPastDay, effectiveDay))
 
     panel.render(
-        ui.row({ gap = 18, padding = 14, align = "start" }, {
-            buildDayBar(slices, grandTotal, surfaceVar, onSurface),
-            ui.column({ flexGrow = 1, gap = 8 }, rightChildren),
+        ui.row({ key = "root_row", gap = 16, padding = 14, align = "start" }, {
+            buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSurface),
+            ui.column({ key = "right_column", flexGrow = 1, gap = 8 }, rightChildren),
         })
     )
 end
@@ -668,11 +1053,9 @@ end)
 function onOpen(_context)
     isOpen = true
     lastRenderedSec = -1
-    errorMessage = ""
     exportStatus = ""
     exportStatusIsError = false
-    confirmDelete = nil
-    confirmReset = false
+    clearTransientNotices()
     render()
 end
 
@@ -683,6 +1066,7 @@ function onClose()
     exportStatusIsError = false
     confirmDelete = nil
     confirmReset = false
+    noticeMessage = ""
     lastRenderedSec = -1
     if type(panel) == "table" and type(panel.setNeedsFrameTick) == "function" then
         panel.setNeedsFrameTick(false)
