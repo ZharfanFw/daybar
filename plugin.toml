@@ -23,8 +23,8 @@ entry = "widget.luau"
 [[panel]]
 id = "panel"
 entry = "panel.luau"
-width = 680
-height = 500
+width = 696
+height = 524
 
 [[service]]
 id = "exporter"

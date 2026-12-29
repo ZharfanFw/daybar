@@ -305,7 +305,7 @@ local function buildDayContent(slices, grandTotal, targets, surfaceVar, onSurfac
 end
 
 local function buildWeekContent(summary, surfaceVar, onSurface)
-    local labelW = 62
+    local labelW = 78
     local totalW = 66
     local trackW = BAR_WIDTH - labelW - totalW - 12
     local maxDay = math.max(1, summary.maxDayTotal or 0)
@@ -780,7 +780,7 @@ local function buildStatusRow(data, state, active, now, onSurface, isPastDay, ef
 
     return ui.row({ key = "status_row", gap = 6, align = "center" }, {
         ui.box({ key = "status_dot", width = 7, height = 7, radius = 4, fill = dotColor }),
-        ui.label({ key = "status_label", text = statusText, fontSize = 11, color = onSurface, opacity = 0.85 }),
+        ui.label({ key = "status_label", text = statusText, fontSize = 11, color = onSurface, opacity = 0.85, flexGrow = 1 }),
     })
 end
 
@@ -910,6 +910,7 @@ render = function()
 
     if isPastDay then
         table.insert(rightChildren, ui.row({ key = "past_day_banner", gap = 6, align = "center" }, {
+            ui.box({ key = "past_day_dot", width = 7, height = 7, radius = 4, fill = "tertiary" }),
             ui.label({
                 key = "past_day_lbl",
                 text = "Editing " .. effectiveDay,
@@ -1013,7 +1014,9 @@ render = function()
         }))
     end
 
-    table.insert(rightChildren, buildStatusRow(data, state, active, now, onSurface, isPastDay, effectiveDay))
+    if not isPastDay then
+        table.insert(rightChildren, buildStatusRow(data, state, active, now, onSurface, isPastDay, effectiveDay))
+    end
 
     if noticeMessage ~= "" then
         table.insert(rightChildren, ui.label({
