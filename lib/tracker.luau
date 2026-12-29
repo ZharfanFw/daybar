@@ -383,11 +383,11 @@ function M.selectOrSwitch(data, activityName, now)
 end
 
 -- Parses manual duration input into seconds.
--- Supports: "45" (minutes), "45m", "2h", "2hr", "1h 30m", "1h30m", "1:30" (H:MM), "90s".
+-- Supports: "45" (minutes), "45m", "55m 39s", "2h", "2hr", "1h 30m", "1:30" (H:MM), "0:55:39" (H:MM:SS), "90s".
 function M.parseDuration(raw)
     local s = trim(raw):lower()
     if s == "" then
-        return nil, "Enter a duration (e.g. 45, 45m, 1h 30m, 1:30)"
+        return nil, "Enter a duration (e.g. 45m, 1h 30m, 55m 39s, 0:55:39)"
     end
     if s:sub(1, 1) == "-" then
         return nil, "Duration must be positive"
@@ -397,6 +397,16 @@ function M.parseDuration(raw)
     local plainNum = s:match("^(%d+)$")
     if plainNum then
         local secs = tonumber(plainNum) * 60
+        if secs <= 0 then
+            return nil, "Duration must be greater than 0"
+        end
+        return secs
+    end
+
+    -- H:MM:SS format (e.g. "0:55:39" -> 55m 39s, "1:15:30" -> 1h 15m 30s).
+    local h3, m3, s3 = s:match("^(%d+):(%d+):(%d+)$")
+    if h3 and m3 and s3 then
+        local secs = tonumber(h3) * 3600 + tonumber(m3) * 60 + tonumber(s3)
         if secs <= 0 then
             return nil, "Duration must be greater than 0"
         end
@@ -425,7 +435,7 @@ function M.parseDuration(raw)
         end
         local numStr, unit, nextPos = s:match("^(%d+)%s*([a-z]+)()", pos)
         if not numStr then
-            return nil, "Invalid format (e.g. 45, 45m, 1h 30m, 1:30)"
+            return nil, "Invalid format (e.g. 45m, 1h 30m, 55m 39s, 0:55:39)"
         end
         local n = tonumber(numStr)
         if unit == "h" or unit == "hr" or unit == "hrs" or unit == "hour" or unit == "hours" then
@@ -462,6 +472,52 @@ function M.addTime(data, activityName, rawDuration, now)
         data.daily_logs[day] = {}
     end
     data.daily_logs[day][target] = (data.daily_logs[day][target] or 0) + secs
+    return true, nil, secs, day
+end
+
+function M.subtractTime(data, activityName, seconds, day)
+    local target = trim(activityName)
+    local secs = math.floor(tonumber(seconds) or 0)
+    if target == "" or secs <= 0 or type(day) ~= "string" or day == "" then
+        return false
+    end
+    local log = data.daily_logs[day]
+    if type(log) ~= "table" or not log[target] then
+        return false
+    end
+    local remaining = log[target] - secs
+    if remaining <= 0 then
+        log[target] = nil
+    else
+        log[target] = remaining
+    end
+    return true
+end
+
+function M.resetActivityToday(data, activityName, now)
+    local target = trim(activityName or data.selected_activity)
+    if target == "" then
+        return false, "Select an activity first"
+    end
+    local ts = math.floor(now or os.time())
+    local today = M.dayKey(ts)
+    local changed = false
+
+    if data.active_session and data.active_session.activity == target then
+        data.active_session = nil
+        data.selected_activity = target
+        changed = true
+    end
+
+    local log = data.daily_logs[today]
+    if type(log) == "table" and log[target] ~= nil then
+        log[target] = nil
+        changed = true
+    end
+
+    if not changed then
+        return false, "Nothing logged for this activity today"
+    end
     return true
 end
 

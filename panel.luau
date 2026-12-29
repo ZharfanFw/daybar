@@ -16,6 +16,8 @@ local exportStatus = ""
 local exportStatusIsError = false
 local exporting = false
 local confirmDelete = nil
+local confirmReset = false
+local lastManualAdd = nil -- { activity = string, seconds = number, day = string }
 local lastRenderedSec = -1
 
 local render
@@ -48,11 +50,25 @@ local function submitNewActivity(rawText)
 end
 
 local function submitAddTime(rawDuration)
+    local addedActivity, addedSeconds, addedDay
     local ok, err = tracker.apply(function(fresh, now)
-        return tracker.addTime(fresh, fresh.selected_activity, rawDuration, now)
+        local target = fresh.selected_activity
+        local resOk, resErr, secs, day = tracker.addTime(fresh, target, rawDuration, now)
+        if resOk then
+            addedActivity = target
+            addedSeconds = secs
+            addedDay = day
+        end
+        return resOk, resErr
     end)
     if ok then
         closeInlineInput()
+        confirmReset = false
+        lastManualAdd = {
+            activity = addedActivity,
+            seconds = addedSeconds,
+            day = addedDay,
+        }
         inputSeed = inputSeed + 1
     else
         errorMessage = err or "Unable to add time"
@@ -246,7 +262,7 @@ local function buildAddSection(data)
         local isTime = (inputMode == "time")
         local target = data.selected_activity or ""
         local placeholder = isTime
-            and string.format("Add to %s (45m, 1h 30m, 1:30)", target ~= "" and target or "activity")
+            and string.format("Add to %s (45m, 1h 30m, 0:55:39)", target ~= "" and target or "activity")
             or "New activity name..."
         local submit = isTime and submitAddTime or submitNewActivity
 
@@ -310,6 +326,7 @@ local function buildAddSection(data)
             onClick = function()
                 inputMode = "activity"
                 confirmDelete = nil
+                confirmReset = false
                 inputText = ""
                 errorMessage = ""
                 inputSeed = inputSeed + 1
@@ -328,6 +345,7 @@ local function buildAddSection(data)
             onClick = function()
                 inputMode = "time"
                 confirmDelete = nil
+                confirmReset = false
                 inputText = ""
                 errorMessage = ""
                 inputSeed = inputSeed + 1
@@ -337,11 +355,13 @@ local function buildAddSection(data)
     })
 end
 
-local function buildControls(data, state, active)
+local function buildControls(data, state, active, totals)
     local targetActivity = data.selected_activity
     local isRunningSelected = (state == "running" and active and active.activity == targetActivity)
     local canStart = (targetActivity ~= nil and targetActivity ~= "") and not isRunningSelected
     local startLabel = (state == "paused" and active and active.activity == targetActivity) and "resume" or "start"
+    local hasTarget = (targetActivity ~= nil and targetActivity ~= "")
+    local hasLoggedOrActive = hasTarget and ((totals[targetActivity] or 0) > 0 or (active and active.activity == targetActivity))
 
     return ui.row({ key = "controls_row", gap = 6, align = "center" }, {
         ui.button({
@@ -356,6 +376,7 @@ local function buildControls(data, state, active)
                 local ok, err = tracker.apply(function(fresh, now)
                     return tracker.start(fresh, fresh.selected_activity, now)
                 end)
+                confirmReset = false
                 errorMessage = ok and "" or (err or errorMessage)
                 render()
             end,
@@ -372,6 +393,7 @@ local function buildControls(data, state, active)
                 if tracker.apply(tracker.pause) then
                     errorMessage = ""
                 end
+                confirmReset = false
                 render()
             end,
         }),
@@ -387,6 +409,23 @@ local function buildControls(data, state, active)
                 if tracker.apply(tracker.stop) then
                     errorMessage = ""
                 end
+                confirmReset = false
+                render()
+            end,
+        }),
+        ui.button({
+            key = "ctrl_reset_btn",
+            glyph = "refresh",
+            variant = confirmReset and "destructive" or "outline",
+            controlSize = "sm",
+            enabled = hasLoggedOrActive,
+            tooltip = hasTarget
+                and ("Reset " .. targetActivity .. " today to 0s")
+                or "Select an activity first",
+            onClick = function()
+                confirmReset = not confirmReset
+                confirmDelete = nil
+                errorMessage = ""
                 render()
             end,
         }),
@@ -466,6 +505,7 @@ local function buildActivityList(data, state, active, totals)
                             return tracker.selectOrSwitch(fresh, actName, now)
                         end)
                         confirmDelete = nil
+                        confirmReset = false
                         errorMessage = ""
                         render()
                     end,
@@ -516,20 +556,100 @@ render = function()
 
     local rightChildren = {
         buildAddSection(data),
-        buildControls(data, state, active),
-        buildStatusRow(data, state, active, now, onSurface),
-        ui.separator({ key = "right_sep" }),
-        buildActivityList(data, state, active, totals),
+        buildControls(data, state, active, totals),
     }
 
+    if confirmReset and data.selected_activity and data.selected_activity ~= "" then
+        local target = data.selected_activity
+        local targetSec = totals[target] or 0
+        table.insert(rightChildren, ui.row({ key = "confirm_reset_row", gap = 6, align = "center" }, {
+            ui.label({
+                key = "confirm_reset_lbl",
+                text = string.format('Reset "%s" (%s)?', target, tracker.formatHuman(targetSec)),
+                fontSize = 11,
+                color = "error",
+                flexGrow = 1,
+            }),
+            ui.button({
+                key = "confirm_reset_yes",
+                text = "Reset",
+                variant = "destructive",
+                controlSize = "sm",
+                onClick = function()
+                    tracker.apply(function(fresh, ts)
+                        return tracker.resetActivityToday(fresh, target, ts)
+                    end)
+                    confirmReset = false
+                    lastManualAdd = nil
+                    errorMessage = ""
+                    render()
+                end,
+            }),
+            ui.button({
+                key = "confirm_reset_no",
+                text = "Cancel",
+                variant = "ghost",
+                controlSize = "sm",
+                onClick = function()
+                    confirmReset = false
+                    render()
+                end,
+            }),
+        }))
+    end
+
+    if lastManualAdd then
+        local entry = lastManualAdd
+        table.insert(rightChildren, ui.row({ key = "undo_time_row", gap = 6, align = "center" }, {
+            ui.label({
+                key = "undo_time_lbl",
+                text = string.format("Added %s to %s", tracker.formatHuman(entry.seconds), entry.activity),
+                fontSize = 11,
+                color = onSurface,
+                opacity = 0.85,
+                flexGrow = 1,
+            }),
+            ui.button({
+                key = "undo_time_btn",
+                text = "Undo",
+                variant = "outline",
+                controlSize = "sm",
+                onClick = function()
+                    tracker.apply(function(fresh)
+                        return tracker.subtractTime(fresh, entry.activity, entry.seconds, entry.day)
+                    end)
+                    lastManualAdd = nil
+                    errorMessage = ""
+                    render()
+                end,
+            }),
+            ui.button({
+                key = "undo_dismiss_btn",
+                glyph = "x",
+                variant = "ghost",
+                controlSize = "sm",
+                tooltip = "Dismiss",
+                onClick = function()
+                    lastManualAdd = nil
+                    render()
+                end,
+            }),
+        }))
+    end
+
+    table.insert(rightChildren, buildStatusRow(data, state, active, now, onSurface))
+
     if errorMessage ~= "" then
-        table.insert(rightChildren, 4, ui.label({
+        table.insert(rightChildren, ui.label({
             key = "error_label",
             text = errorMessage,
             fontSize = 11,
             color = "error",
         }))
     end
+
+    table.insert(rightChildren, ui.separator({ key = "right_sep" }))
+    table.insert(rightChildren, buildActivityList(data, state, active, totals))
 
     panel.render(
         ui.row({ gap = 18, padding = 14, align = "start" }, {
@@ -552,6 +672,7 @@ function onOpen(_context)
     exportStatus = ""
     exportStatusIsError = false
     confirmDelete = nil
+    confirmReset = false
     render()
 end
 
@@ -561,6 +682,7 @@ function onClose()
     exportStatus = ""
     exportStatusIsError = false
     confirmDelete = nil
+    confirmReset = false
     lastRenderedSec = -1
     if type(panel) == "table" and type(panel.setNeedsFrameTick) == "function" then
         panel.setNeedsFrameTick(false)

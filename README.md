@@ -65,8 +65,9 @@ Mod+Shift+T { spawn "noctalia" "msg" "panel-toggle" "zharfanfw/daybar:panel"; }
 | Panel (`panel`) | `start` / `resume` | Start or resume selected activity |
 | Panel (`panel`) | `pause` | Commit elapsed seconds and pause current session |
 | Panel (`panel`) | `stop` | Commit elapsed seconds and return to `IDLE` |
+| Panel (`panel`) | `refresh` (reset) | Reset the selected activity's total for today back to `0s` (with inline confirmation; past days are preserved) |
 | Panel (`panel`) | `+ add activities` | Add a new activity (max 8, case-insensitive unique) |
-| Panel (`panel`) | `+ time` | Log manual duration to the selected activity (`45`, `45m`, `1h 30m`, `1:30`, `90s`) |
+| Panel (`panel`) | `+ time` | Log manual duration to the selected activity (`45`, `45m`, `55m 39s`, `1h 30m`, `1:30` as `H:MM`, `0:55:39` as `H:MM:SS`, `90s`), with one-click `Undo` feedback |
 | Panel (`panel`) | `×` | Remove activity (inline confirmation, commits if active) |
 | Panel (`panel`) | `Auto 23:59` | Toggle automatic nightly + catch-up image export |
 | Panel (`panel`) | `Export now` | Immediately export today's recap card |
