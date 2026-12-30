@@ -443,7 +443,7 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
     -- Stats summary row: Current / Best / Active days
     local statsRow = ui.row({ key = "hm_stats_row", width = BAR_WIDTH, gap = 8, align = "center" }, {
         ui.column({ key = "hm_stat_cur", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
-            ui.label({ key = "hm_stat_cur_val", text = string.format("%dd", hm.currentStreak), fontSize = 14, fontWeight = "bold", color = "#e0af68" }),
+            ui.label({ key = "hm_stat_cur_val", text = (hm.currentStreak > 0) and string.format("🔥 %dd", hm.currentStreak) or "0d", fontSize = 14, fontWeight = "bold", color = "#e0af68" }),
             ui.label({ key = "hm_stat_cur_lbl", text = "Current", fontSize = 10, color = onSurface, opacity = 0.65 }),
         }),
         ui.column({ key = "hm_stat_best", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
@@ -683,7 +683,7 @@ local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSur
     local bodyNodes
 
     if isStreak then
-        headerTotal = (trackingStreak > 0) and string.format("%dd", trackingStreak) or "0d"
+        headerTotal = (trackingStreak > 0) and string.format("🔥 %dd", trackingStreak) or "0d"
         bodyNodes = buildStreakContent(data, now, surfaceVar, onSurface)
     elseif isWeek then
         local info = tracker.weekInfo(effectiveDay)
