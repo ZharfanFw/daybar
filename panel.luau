@@ -443,7 +443,12 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
     -- Stats summary row: Current / Best / Active days
     local statsRow = ui.row({ key = "hm_stats_row", width = BAR_WIDTH, gap = 8, align = "center" }, {
         ui.column({ key = "hm_stat_cur", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
-            ui.label({ key = "hm_stat_cur_val", text = (hm.currentStreak > 0) and string.format("🔥 %dd", hm.currentStreak) or "0d", fontSize = 14, fontWeight = "bold", color = "#e0af68" }),
+            ui.row({ key = "hm_stat_cur_top", gap = 3, align = "center" }, (hm.currentStreak > 0) and {
+                ui.glyph({ key = "hm_stat_cur_icon", name = "flame", size = 13, color = "#e0af68" }),
+                ui.label({ key = "hm_stat_cur_val", text = string.format("%dd", hm.currentStreak), fontSize = 14, fontWeight = "bold", color = "#e0af68" }),
+            } or {
+                ui.label({ key = "hm_stat_cur_val", text = "0d", fontSize = 14, fontWeight = "bold", color = "#e0af68" }),
+            }),
             ui.label({ key = "hm_stat_cur_lbl", text = "Current", fontSize = 10, color = onSurface, opacity = 0.65 }),
         }),
         ui.column({ key = "hm_stat_best", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
@@ -683,7 +688,7 @@ local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSur
     local bodyNodes
 
     if isStreak then
-        headerTotal = (trackingStreak > 0) and string.format("🔥 %dd", trackingStreak) or "0d"
+        headerTotal = string.format("%dd", trackingStreak)
         bodyNodes = buildStreakContent(data, now, surfaceVar, onSurface)
     elseif isWeek then
         local info = tracker.weekInfo(effectiveDay)
@@ -739,17 +744,34 @@ local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSur
         }),
     }
 
+    local rightHeaderNode
+    if isStreak and trackingStreak > 0 then
+        rightHeaderNode = ui.row({ key = "period_total_row", gap = 3, align = "center" }, {
+            ui.glyph({ key = "period_streak_icon", name = "flame", size = 13, color = "#e0af68" }),
+            ui.label({
+                key = "period_total",
+                text = headerTotal .. " streak",
+                fontSize = 12.5,
+                fontWeight = "bold",
+                color = "#e0af68",
+                opacity = 0.92,
+            }),
+        })
+    else
+        rightHeaderNode = ui.label({
+            key = "period_total",
+            text = isStreak and (headerTotal .. " streak") or headerTotal,
+            fontSize = 12.5,
+            fontWeight = "bold",
+            color = isStreak and "#e0af68" or onSurface,
+            opacity = 0.92,
+        })
+    end
+
     local leftChildren = {
         ui.row({ key = "left_mode_row", width = BAR_WIDTH, align = "center", justify = "space_between" }, {
             ui.row({ key = "mode_toggle_row", gap = 4, align = "center" }, modeChildren),
-            ui.label({
-                key = "period_total",
-                text = isStreak and (headerTotal .. " streak") or headerTotal,
-                fontSize = 12.5,
-                fontWeight = "bold",
-                color = isStreak and "#e0af68" or onSurface,
-                opacity = 0.92,
-            }),
+            rightHeaderNode,
         }),
     }
 
