@@ -560,27 +560,34 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
         }),
     })
 
-    -- Month headers aligned directly over rolling week columns (no overlap).
+    -- Month headers aligned directly over rolling week columns.
+    -- Wrapped in fixed-width ui.row containers so ui.label never shrinks and shifts labels left.
     local monthNodes = {
-        ui.box({ key = "hm_m_spacer", width = LABEL_W + 5, height = 1 }),
+        ui.box({ key = "hm_m_spacer", width = LABEL_W + 5 - CELL_GAP, height = 1 }),
     }
     local wi = 1
     while wi <= #hm.weeks do
         local label = hm.weeks[wi].monthLabel
         if label ~= "" and (wi + 2 <= #hm.weeks) then
-            table.insert(monthNodes, ui.label({
+            table.insert(monthNodes, ui.row({
                 key = "hm_m_" .. tostring(wi),
-                text = label,
-                fontSize = 9.5,
-                width = COL_STEP * 3,
-                color = onSurface,
-                opacity = 0.58,
+                width = COL_STEP * 3 - CELL_GAP,
+                align = "center",
+                justify = "start",
+            }, {
+                ui.label({
+                    key = "hm_ml_" .. tostring(wi),
+                    text = label,
+                    fontSize = 9.5,
+                    color = onSurface,
+                    opacity = 0.58,
+                }),
             }))
             wi = wi + 3
         else
             table.insert(monthNodes, ui.box({
                 key = "hm_ms_" .. tostring(wi),
-                width = COL_STEP,
+                width = CELL,
                 height = 1,
             }))
             wi = wi + 1
@@ -633,7 +640,7 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
     end
 
     local gridBlock = ui.column({ key = "hm_grid_block", width = BAR_WIDTH, gap = 2, align = "start" }, {
-        ui.row({ key = "hm_month_row", gap = 0, align = "center" }, monthNodes),
+        ui.row({ key = "hm_month_row", gap = CELL_GAP, align = "center" }, monthNodes),
         ui.row({ key = "hm_grid_row", gap = 5, align = "center" }, {
             dayLabels,
             ui.row({ key = "hm_weeks_row", gap = CELL_GAP }, weekCols),
