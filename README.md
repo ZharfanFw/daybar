@@ -2,9 +2,9 @@
 
 Local-first daily activity tracker for **Noctalia Shell v5+** (`plugin_api = 43`).
 Track daily study and work sessions from the top bar with native stacked daily
-and weekly bars, optional daily minimum targets and global streak, past-day
-editing, manual time entry, and nightly PNG recap exports (`YYYY-MM-DD.png` /
-`YYYY-WXX.png`).
+and weekly bars, per-activity and global tracking streaks with a GitHub-style
+rolling heatmap, past-day editing, manual time entry, and nightly PNG recap
+exports (`YYYY-MM-DD.png` / `YYYY-WXX.png`).
 
 ![daybar preview](thumbnail.webp)
 
@@ -21,19 +21,26 @@ editing, manual time entry, and nightly PNG recap exports (`YYYY-MM-DD.png` /
 
 ## Usage
 
-### Enable and add to the bar
+### Install from Git (custom source)
 
-1. Enable **daybar** (`zharfanfw/daybar`) in **Settings → Plugins**.
-2. Open **Settings → Bar**, choose a section (`left`, `center`, or `right`), and add **`zharfanfw/daybar:widget`**.
-
-For local development:
+Clone this repository into a local plugins directory (each plugin lives in its own subfolder under a source path):
 
 ```sh
 mkdir -p ~/.local/share/noctalia-local-plugins
-ln -sfn /path/to/daybar ~/.local/share/noctalia-local-plugins/daybar
+git clone https://github.com/ZharfanFw/daybar.git ~/.local/share/noctalia-local-plugins/daybar
 
-noctalia msg plugins source add dev path ~/.local/share/noctalia-local-plugins
-noctalia msg plugins update dev
+noctalia msg plugins source add local path ~/.local/share/noctalia-local-plugins
+noctalia msg plugins update local
+noctalia msg plugins enable zharfanfw/daybar
+```
+
+Then open **Settings → Bar**, choose a section (`left`, `center`, or `right`), and add **`zharfanfw/daybar:widget`**.
+
+To update later:
+
+```sh
+git -C ~/.local/share/noctalia-local-plugins/daybar pull
+noctalia msg plugins disable zharfanfw/daybar
 noctalia msg plugins enable zharfanfw/daybar
 ```
 
@@ -62,8 +69,8 @@ Mod+Shift+T { spawn "noctalia" "msg" "panel-toggle" "zharfanfw/daybar:panel"; }
 | --- | --- | --- |
 | Bar widget (`widget`) | Left click | Toggle the `daybar` panel |
 | Bar widget (`widget`) | Right click | Pause / resume active session (opens panel if idle) |
-| Panel (`panel`) | `Day` / `Week` | Switch between single-day stacked bar and Monday–Sunday weekly overview (click any day row to open it) |
-| Panel (`panel`) | `<` / `Today` / `>` | Browse past days or weeks and jump back to today |
+| Panel (`panel`) | `Day` / `Week` / `Streak` | Switch between single-day stacked bar, Monday–Sunday weekly overview, and the rolling 18-week GitHub-style streak heatmap (click any day row/cell to open it) |
+| Panel (`panel`) | `<` / `Today` (`Now`) / `>` | Browse past days, weeks, or 18-week heatmap windows and jump back to the latest |
 | Panel (`panel`) | Click activity | Select activity (stops and commits previous session if switching on today) |
 | Panel (`panel`) | `start` / `resume` | Start or resume selected activity (today only) |
 | Panel (`panel`) | `pause` | Commit elapsed seconds and pause current session |
@@ -71,7 +78,7 @@ Mod+Shift+T { spawn "noctalia" "msg" "panel-toggle" "zharfanfw/daybar:panel"; }
 | Panel (`panel`) | `refresh` (reset) | Reset the selected activity on the viewed day to `0s` (with inline confirmation) |
 | Panel (`panel`) | `+ activity` | Add a new activity (max 8, case-insensitive unique) |
 | Panel (`panel`) | `+ time` | Log manual duration to the selected activity on the viewed day (`45`, `45m`, `55m 39s`, `1h 30m`, `1:30`, `0:55:39`, `90s`) with one-click `Undo` |
-| Panel (`panel`) | `target` | Set optional daily minimum target for the selected activity (`0`/`clear` removes it); meeting all configured targets counts toward the global daily streak |
+| Panel (`panel`) | `target` | Set optional daily minimum target for the selected activity (`0`/`clear` removes it); used for that activity's streak threshold (otherwise any `> 0s` counts) |
 | Panel (`panel`) | `×` | Remove activity (inline confirmation, commits if active) |
 | Panel (`panel`) | `Auto 23:59` | Toggle automatic nightly + catch-up image export |
 | Panel (`panel`) | `Export day` / `Export week` | Immediately export the viewed day or week recap card |
