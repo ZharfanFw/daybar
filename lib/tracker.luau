@@ -716,26 +716,32 @@ function M.trackingStreak(data, now)
     end)
 end
 
--- Builds GitHub-style Mon-Sun x numWeeks heatmap grid data.
+-- Builds GitHub-style rolling Mon-Sun x numWeeks heatmap grid data (never locked to a calendar month).
 -- activityName == nil or "" means global tracking across all activities.
-function M.heatmapData(data, activityName, numWeeks, now)
+-- endDayOverride shifts the rightmost week left into history when browsing older windows.
+function M.heatmapData(data, activityName, numWeeks, now, endDayOverride)
     local ts = math.floor(now or os.time())
     local today = M.dayKey(ts)
     local filter = trim(activityName or "")
     local isAll = (filter == "")
-    local weeksCount = math.max(4, math.floor(numWeeks or 16))
+    local weeksCount = math.max(4, math.floor(numWeeks or 18))
 
-    local curWeek = M.weekInfo(today)
+    local anchorDay = (type(endDayOverride) == "string" and parseDayKey(endDayOverride) and endDayOverride < today)
+        and endDayOverride
+        or today
+    local curWeek = M.weekInfo(anchorDay)
     local startMonday = M.shiftDay(curWeek.startDay, -(weeksCount - 1) * 7)
     local targetSec = (not isAll and type(data.targets) == "table" and tonumber(data.targets[filter])) or 0
 
     local weeks = {}
     local maxSeconds = 0
     local activeDays = 0
+    local lastMonth = nil
 
     for w = 0, weeksCount - 1 do
         local wStart = M.shiftDay(startMonday, w * 7)
         local days = {}
+        local monthLabel = ""
         for d = 0, 6 do
             local dayKey = M.shiftDay(wStart, d)
             local isFuture = (dayKey > today)
@@ -758,6 +764,18 @@ function M.heatmapData(data, activityName, numWeeks, now)
             if sec > 0 then
                 activeDays = activeDays + 1
             end
+            local dayMonth = dayKey:sub(1, 7)
+            if d == 0 then
+                if lastMonth ~= nil and dayMonth ~= lastMonth then
+                    monthLabel = os.date("%b", parseDayKey(dayKey))
+                elseif lastMonth == nil then
+                    monthLabel = os.date("%b", parseDayKey(dayKey))
+                end
+                lastMonth = dayMonth
+            elseif dayKey:sub(9, 10) == "01" and dayMonth ~= lastMonth then
+                monthLabel = os.date("%b", parseDayKey(dayKey))
+                lastMonth = dayMonth
+            end
             table.insert(days, {
                 day = dayKey,
                 seconds = sec,
@@ -766,7 +784,7 @@ function M.heatmapData(data, activityName, numWeeks, now)
                 isFuture = isFuture,
             })
         end
-        table.insert(weeks, { startDay = wStart, days = days })
+        table.insert(weeks, { startDay = wStart, days = days, monthLabel = monthLabel })
     end
 
     for _, wk in ipairs(weeks) do
@@ -806,8 +824,16 @@ function M.heatmapData(data, activityName, numWeeks, now)
         currentStreak, bestStreak = M.activityStreak(data, filter, ts)
     end
 
+    local firstTs = parseDayKey(startMonday)
+    local lastTs = parseDayKey(curWeek.endDay)
+    local rangeLabel = string.format("%s – %s", os.date("%b %d", firstTs), os.date("%b %d", lastTs))
+
     return {
         weeks = weeks,
+        startDay = startMonday,
+        endDay = curWeek.endDay,
+        rangeLabel = rangeLabel,
+        isLatest = (curWeek.startDay >= M.weekInfo(today).startDay),
         maxSeconds = maxSeconds,
         activeDays = activeDays,
         currentStreak = currentStreak,

@@ -12,6 +12,7 @@ local isOpen = false
 local viewMode = "day" -- "day" | "week" | "streak"
 local viewedDay = nil -- nil means follow Today dynamically; "YYYY-MM-DD" when browsing history
 local streakFilter = nil -- nil means "All" (global tracking streak), else activity name
+local streakAnchorDay = nil -- nil means rolling window ending at current week; "YYYY-MM-DD" when shifted left
 local inputMode = nil -- nil | "activity" | "time" | "target"
 local inputText = ""
 local inputSeed = 0
@@ -411,14 +412,20 @@ local function buildWeekContent(summary, surfaceVar, onSurface)
 end
 
 local function buildStreakContent(data, now, surfaceVar, onSurface)
-    local hm = tracker.heatmapData(data, streakFilter, 16, now)
+    local NUM_WEEKS = 18
+    local CELL = 12
+    local CELL_GAP = 2
+    local COL_STEP = CELL + CELL_GAP
+    local LABEL_W = 14
+    local today = tracker.dayKey(now)
+    local hm = tracker.heatmapData(data, streakFilter, NUM_WEEKS, now, streakAnchorDay)
     local baseColor = (streakFilter and streakFilter ~= "")
         and tracker.colorForActivity(data, streakFilter)
         or "#9ece6a"
 
     local function cellStyle(level, isFuture)
         if isFuture then
-            return surfaceVar, 0.22
+            return surfaceVar, 0.20
         end
         if level == 0 then
             return surfaceVar, 0.85
@@ -449,50 +456,145 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
         }),
     })
 
-    -- Activity filter pills: All + each activity
+    -- Wrapped activity filter pills so every activity stays visible without clipping.
     local isAll = (streakFilter == nil or streakFilter == "")
-    local filterBtns = {
-        ui.button({
-            key = "hm_flt_all_" .. (isAll and "on" or "off"),
-            text = "All",
-            variant = isAll and "primary" or "outline",
-            selected = isAll,
-            controlSize = "sm",
-            onClick = function()
-                streakFilter = nil
-                render()
-            end,
-        }),
+    local filterItems = {
+        { label = "All", value = nil, active = isAll, key = "hm_flt_all_" .. (isAll and "on" or "off") },
     }
     for _, name in ipairs(data.activities) do
-        local actName = name
-        local active = (streakFilter == actName)
-        table.insert(filterBtns, ui.button({
-            key = "hm_flt_" .. actName .. (active and "_on" or "_off"),
-            text = actName,
-            variant = active and "primary" or "outline",
-            selected = active,
+        local active = (streakFilter == name)
+        table.insert(filterItems, {
+            label = name,
+            value = name,
+            active = active,
+            key = "hm_flt_" .. name .. (active and "_on" or "_off"),
+        })
+    end
+
+    local filterRows = {}
+    local curRow = {}
+    local curWidth = 0
+    local pillGap = 4
+    for _, item in ipairs(filterItems) do
+        local estW = math.floor(#item.label * 8.5 + 26)
+        if #curRow > 0 and (curWidth + pillGap + estW) > BAR_WIDTH then
+            table.insert(filterRows, ui.row({ key = "hm_flt_row_" .. tostring(#filterRows + 1), gap = pillGap, align = "center" }, curRow))
+            curRow = {}
+            curWidth = 0
+        end
+        local val = item.value
+        table.insert(curRow, ui.button({
+            key = item.key,
+            text = item.label,
+            fontSize = 11,
+            variant = item.active and "primary" or "outline",
+            selected = item.active,
             controlSize = "sm",
             onClick = function()
-                streakFilter = actName
+                streakFilter = val
                 render()
             end,
         }))
+        curWidth = curWidth + ((#curRow > 1) and pillGap or 0) + estW
+    end
+    if #curRow > 0 then
+        table.insert(filterRows, ui.row({ key = "hm_flt_row_" .. tostring(#filterRows + 1), gap = pillGap, align = "center" }, curRow))
     end
 
-    -- GitHub-style 7-row (Mon-Sun) x 16-week grid
-    local dayLabels = ui.column({ key = "hm_day_labels", gap = 3, align = "end" }, {
-        ui.label({ key = "hm_dl_0", text = "M", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
-        ui.label({ key = "hm_dl_1", text = " ", fontSize = 9, height = 11 }),
-        ui.label({ key = "hm_dl_2", text = "W", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
-        ui.label({ key = "hm_dl_3", text = " ", fontSize = 9, height = 11 }),
-        ui.label({ key = "hm_dl_4", text = "F", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
-        ui.label({ key = "hm_dl_5", text = " ", fontSize = 9, height = 11 }),
-        ui.label({ key = "hm_dl_6", text = "S", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
+    -- Rolling window navigation row (slide left/right through history, never stuck to 1 month).
+    local navRow = ui.row({ key = "hm_nav_row", width = BAR_WIDTH, gap = 4, align = "center" }, {
+        ui.button({
+            key = "hm_prev_btn",
+            glyph = "chevron-left",
+            variant = "ghost",
+            controlSize = "sm",
+            tooltip = "Shift 4 weeks earlier",
+            onClick = function()
+                streakAnchorDay = tracker.shiftDay(hm.endDay, -28)
+                render()
+            end,
+        }),
+        ui.label({
+            key = "hm_range_lbl",
+            text = hm.rangeLabel,
+            fontSize = 11,
+            fontWeight = "bold",
+            color = onSurface,
+            opacity = 0.85,
+            flexGrow = 1,
+        }),
+        ui.button({
+            key = "hm_now_btn",
+            text = "Now",
+            variant = "ghost",
+            controlSize = "sm",
+            enabled = not hm.isLatest,
+            opacity = (not hm.isLatest) and 1.0 or 0.35,
+            tooltip = "Jump back to current week",
+            onClick = function()
+                streakAnchorDay = nil
+                render()
+            end,
+        }),
+        ui.button({
+            key = "hm_next_btn",
+            glyph = "chevron-right",
+            variant = "ghost",
+            controlSize = "sm",
+            enabled = not hm.isLatest,
+            tooltip = "Shift 4 weeks later",
+            onClick = function()
+                local nextEnd = tracker.shiftDay(hm.endDay, 28)
+                if nextEnd >= today then
+                    streakAnchorDay = nil
+                else
+                    streakAnchorDay = nextEnd
+                end
+                render()
+            end,
+        }),
+    })
+
+    -- Month headers aligned directly over rolling week columns (no overlap).
+    local monthNodes = {
+        ui.box({ key = "hm_m_spacer", width = LABEL_W + 5, height = 1 }),
+    }
+    local wi = 1
+    while wi <= #hm.weeks do
+        local label = hm.weeks[wi].monthLabel
+        if label ~= "" and (wi + 2 <= #hm.weeks) then
+            table.insert(monthNodes, ui.label({
+                key = "hm_m_" .. tostring(wi),
+                text = label,
+                fontSize = 9.5,
+                width = COL_STEP * 3,
+                color = onSurface,
+                opacity = 0.58,
+            }))
+            wi = wi + 3
+        else
+            table.insert(monthNodes, ui.box({
+                key = "hm_ms_" .. tostring(wi),
+                width = COL_STEP,
+                height = 1,
+            }))
+            wi = wi + 1
+        end
+    end
+
+    -- GitHub-style rolling 7-row (Mon-Sun) x 18-week grid filling full width.
+    local dayLabels = ui.column({ key = "hm_day_labels", width = LABEL_W, gap = CELL_GAP, align = "end" }, {
+        ui.label({ key = "hm_dl_0", text = "M", fontSize = 9, height = CELL, color = onSurface, opacity = 0.55 }),
+        ui.box({ key = "hm_dl_1", width = 1, height = CELL }),
+        ui.label({ key = "hm_dl_2", text = "W", fontSize = 9, height = CELL, color = onSurface, opacity = 0.55 }),
+        ui.box({ key = "hm_dl_3", width = 1, height = CELL }),
+        ui.label({ key = "hm_dl_4", text = "F", fontSize = 9, height = CELL, color = onSurface, opacity = 0.55 }),
+        ui.box({ key = "hm_dl_5", width = 1, height = CELL }),
+        ui.label({ key = "hm_dl_6", text = "S", fontSize = 9, height = CELL, color = onSurface, opacity = 0.55 }),
     })
 
     local weekCols = {}
-    for wi, wk in ipairs(hm.weeks) do
+    for wIdx, wk in ipairs(hm.weeks) do
         local cells = {}
         for di, cell in ipairs(wk.days) do
             local fill, op = cellStyle(cell.level, cell.isFuture)
@@ -505,9 +607,9 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
             local cellIsToday = cell.isToday
             local cellIsFuture = cell.isFuture
             table.insert(cells, ui.box({
-                key = string.format("hm_c_%d_%d", wi, di),
-                width = 11,
-                height = 11,
+                key = string.format("hm_c_%d_%d", wIdx, di),
+                width = CELL,
+                height = CELL,
                 radius = 2,
                 fill = fill,
                 opacity = op,
@@ -522,17 +624,20 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
                 end or nil,
             }))
         end
-        table.insert(weekCols, ui.column({ key = "hm_w_" .. tostring(wi), gap = 3 }, cells))
+        table.insert(weekCols, ui.column({ key = "hm_w_" .. tostring(wIdx), gap = CELL_GAP }, cells))
     end
 
-    local gridRow = ui.row({ key = "hm_grid_row", width = BAR_WIDTH, gap = 6, align = "center" }, {
-        dayLabels,
-        ui.row({ key = "hm_weeks_row", gap = 3 }, weekCols),
+    local gridBlock = ui.column({ key = "hm_grid_block", width = BAR_WIDTH, gap = 2, align = "start" }, {
+        ui.row({ key = "hm_month_row", gap = 0, align = "center" }, monthNodes),
+        ui.row({ key = "hm_grid_row", gap = 5, align = "center" }, {
+            dayLabels,
+            ui.row({ key = "hm_weeks_row", gap = CELL_GAP }, weekCols),
+        }),
     })
 
-    -- Legend: Less [0..4] More
+    -- Legend: scope text on left + Less [0..4] More on right
     local legendCells = {
-        ui.label({ key = "hm_leg_less", text = "Less", fontSize = 10, color = onSurface, opacity = 0.55 }),
+        ui.label({ key = "hm_leg_less", text = "Less", fontSize = 9.5, color = onSurface, opacity = 0.55 }),
     }
     for lvl = 0, 4 do
         local fill, op = cellStyle(lvl, false)
@@ -545,20 +650,23 @@ local function buildStreakContent(data, now, surfaceVar, onSurface)
             opacity = op,
         }))
     end
-    table.insert(legendCells, ui.label({ key = "hm_leg_more", text = "More", fontSize = 10, color = onSurface, opacity = 0.55 }))
+    table.insert(legendCells, ui.label({ key = "hm_leg_more", text = "More", fontSize = 9.5, color = onSurface, opacity = 0.55 }))
 
-    local scopeLabel = isAll
-        and "All activities (any tracked day)"
-        or string.format("%s%s", streakFilter, (data.targets and data.targets[streakFilter]) and (" · min " .. tracker.formatHuman(data.targets[streakFilter])) or " (any > 0s)")
+    local scopeText = isAll
+        and "Any tracked day"
+        or ((data.targets and data.targets[streakFilter])
+            and ("min " .. tracker.formatHuman(data.targets[streakFilter]) .. "/day")
+            or "Any > 0s")
 
     return {
         statsRow,
-        ui.scroll({ key = "hm_filter_scroll", width = BAR_WIDTH }, {
-            ui.row({ key = "hm_filter_row", gap = 4, align = "center" }, filterBtns),
+        ui.column({ key = "hm_filter_col", width = BAR_WIDTH, gap = 4, align = "start" }, filterRows),
+        navRow,
+        gridBlock,
+        ui.row({ key = "hm_legend_row", width = BAR_WIDTH, align = "center", justify = "space_between" }, {
+            ui.label({ key = "hm_scope_lbl", text = scopeText, fontSize = 10, color = onSurface, opacity = 0.65 }),
+            ui.row({ key = "hm_leg_boxes", gap = 3, align = "center" }, legendCells),
         }),
-        ui.label({ key = "hm_scope_lbl", text = scopeLabel, fontSize = 10.5, color = onSurface, opacity = 0.72 }),
-        gridRow,
-        ui.row({ key = "hm_legend_row", width = BAR_WIDTH, gap = 4, align = "center", justify = "end" }, legendCells),
     }
 end
 
