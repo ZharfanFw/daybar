@@ -9,8 +9,9 @@ local exporter = require("./lib/export.luau")
 local BAR_WIDTH = 282
 local LEFT_COL_WIDTH = 296
 local isOpen = false
-local viewMode = "day" -- "day" | "week"
+local viewMode = "day" -- "day" | "week" | "streak"
 local viewedDay = nil -- nil means follow Today dynamically; "YYYY-MM-DD" when browsing history
+local streakFilter = nil -- nil means "All" (global tracking streak), else activity name
 local inputMode = nil -- nil | "activity" | "time" | "target"
 local inputText = ""
 local inputSeed = 0
@@ -409,17 +410,174 @@ local function buildWeekContent(summary, surfaceVar, onSurface)
     }
 end
 
-local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSurface)
-    local streak, _, hasTargets = tracker.globalStreak(data, now)
-    local targets = tracker.activeTargets(data)
-    local isWeek = (viewMode == "week")
+local function buildStreakContent(data, now, surfaceVar, onSurface)
+    local hm = tracker.heatmapData(data, streakFilter, 16, now)
+    local baseColor = (streakFilter and streakFilter ~= "")
+        and tracker.colorForActivity(data, streakFilter)
+        or "#9ece6a"
 
-    local headerTotal
-    local navLabel
-    local canGoNext
+    local function cellStyle(level, isFuture)
+        if isFuture then
+            return surfaceVar, 0.22
+        end
+        if level == 0 then
+            return surfaceVar, 0.85
+        elseif level == 1 then
+            return baseColor, 0.28
+        elseif level == 2 then
+            return baseColor, 0.50
+        elseif level == 3 then
+            return baseColor, 0.75
+        else
+            return baseColor, 1.0
+        end
+    end
+
+    -- Stats summary row: Current / Best / Active days
+    local statsRow = ui.row({ key = "hm_stats_row", width = BAR_WIDTH, gap = 8, align = "center" }, {
+        ui.column({ key = "hm_stat_cur", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
+            ui.label({ key = "hm_stat_cur_val", text = string.format("%dd", hm.currentStreak), fontSize = 14, fontWeight = "bold", color = "#e0af68" }),
+            ui.label({ key = "hm_stat_cur_lbl", text = "Current", fontSize = 10, color = onSurface, opacity = 0.65 }),
+        }),
+        ui.column({ key = "hm_stat_best", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
+            ui.label({ key = "hm_stat_best_val", text = string.format("%dd", hm.bestStreak), fontSize = 14, fontWeight = "bold", color = onSurface }),
+            ui.label({ key = "hm_stat_best_lbl", text = "Best", fontSize = 10, color = onSurface, opacity = 0.65 }),
+        }),
+        ui.column({ key = "hm_stat_active", flexGrow = 1, gap = 1, padding = 6, radius = 6, fill = surfaceVar, align = "center" }, {
+            ui.label({ key = "hm_stat_active_val", text = string.format("%dd", hm.activeDays), fontSize = 14, fontWeight = "bold", color = baseColor }),
+            ui.label({ key = "hm_stat_active_lbl", text = "Active", fontSize = 10, color = onSurface, opacity = 0.65 }),
+        }),
+    })
+
+    -- Activity filter pills: All + each activity
+    local isAll = (streakFilter == nil or streakFilter == "")
+    local filterBtns = {
+        ui.button({
+            key = "hm_flt_all_" .. (isAll and "on" or "off"),
+            text = "All",
+            variant = isAll and "primary" or "outline",
+            selected = isAll,
+            controlSize = "sm",
+            onClick = function()
+                streakFilter = nil
+                render()
+            end,
+        }),
+    }
+    for _, name in ipairs(data.activities) do
+        local actName = name
+        local active = (streakFilter == actName)
+        table.insert(filterBtns, ui.button({
+            key = "hm_flt_" .. actName .. (active and "_on" or "_off"),
+            text = actName,
+            variant = active and "primary" or "outline",
+            selected = active,
+            controlSize = "sm",
+            onClick = function()
+                streakFilter = actName
+                render()
+            end,
+        }))
+    end
+
+    -- GitHub-style 7-row (Mon-Sun) x 16-week grid
+    local dayLabels = ui.column({ key = "hm_day_labels", gap = 3, align = "end" }, {
+        ui.label({ key = "hm_dl_0", text = "M", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
+        ui.label({ key = "hm_dl_1", text = " ", fontSize = 9, height = 11 }),
+        ui.label({ key = "hm_dl_2", text = "W", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
+        ui.label({ key = "hm_dl_3", text = " ", fontSize = 9, height = 11 }),
+        ui.label({ key = "hm_dl_4", text = "F", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
+        ui.label({ key = "hm_dl_5", text = " ", fontSize = 9, height = 11 }),
+        ui.label({ key = "hm_dl_6", text = "S", fontSize = 9, height = 11, color = onSurface, opacity = 0.5 }),
+    })
+
+    local weekCols = {}
+    for wi, wk in ipairs(hm.weeks) do
+        local cells = {}
+        for di, cell in ipairs(wk.days) do
+            local fill, op = cellStyle(cell.level, cell.isFuture)
+            local tip = cell.isFuture
+                and cell.day
+                or (cell.seconds > 0
+                    and string.format("%s · %s", cell.day, tracker.formatHuman(cell.seconds))
+                    or (cell.day .. " · No activity"))
+            local cellDay = cell.day
+            local cellIsToday = cell.isToday
+            local cellIsFuture = cell.isFuture
+            table.insert(cells, ui.box({
+                key = string.format("hm_c_%d_%d", wi, di),
+                width = 11,
+                height = 11,
+                radius = 2,
+                fill = fill,
+                opacity = op,
+                border = cellIsToday and onSurface or nil,
+                borderWidth = cellIsToday and 1 or 0,
+                tooltip = tip,
+                onClick = (not cellIsFuture) and function()
+                    viewMode = "day"
+                    viewedDay = cellIsToday and nil or cellDay
+                    clearTransientNotices()
+                    render()
+                end or nil,
+            }))
+        end
+        table.insert(weekCols, ui.column({ key = "hm_w_" .. tostring(wi), gap = 3 }, cells))
+    end
+
+    local gridRow = ui.row({ key = "hm_grid_row", width = BAR_WIDTH, gap = 6, align = "center" }, {
+        dayLabels,
+        ui.row({ key = "hm_weeks_row", gap = 3 }, weekCols),
+    })
+
+    -- Legend: Less [0..4] More
+    local legendCells = {
+        ui.label({ key = "hm_leg_less", text = "Less", fontSize = 10, color = onSurface, opacity = 0.55 }),
+    }
+    for lvl = 0, 4 do
+        local fill, op = cellStyle(lvl, false)
+        table.insert(legendCells, ui.box({
+            key = "hm_leg_" .. tostring(lvl),
+            width = 10,
+            height = 10,
+            radius = 2,
+            fill = fill,
+            opacity = op,
+        }))
+    end
+    table.insert(legendCells, ui.label({ key = "hm_leg_more", text = "More", fontSize = 10, color = onSurface, opacity = 0.55 }))
+
+    local scopeLabel = isAll
+        and "All activities (any tracked day)"
+        or string.format("%s%s", streakFilter, (data.targets and data.targets[streakFilter]) and (" · min " .. tracker.formatHuman(data.targets[streakFilter])) or " (any > 0s)")
+
+    return {
+        statsRow,
+        ui.scroll({ key = "hm_filter_scroll", width = BAR_WIDTH }, {
+            ui.row({ key = "hm_filter_row", gap = 4, align = "center" }, filterBtns),
+        }),
+        ui.label({ key = "hm_scope_lbl", text = scopeLabel, fontSize = 10.5, color = onSurface, opacity = 0.72 }),
+        gridRow,
+        ui.row({ key = "hm_legend_row", width = BAR_WIDTH, gap = 4, align = "center", justify = "end" }, legendCells),
+    }
+end
+
+local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSurface)
+    local trackingStreak = tracker.trackingStreak(data, now)
+    local targets = tracker.activeTargets(data)
+    local isDay = (viewMode == "day")
+    local isWeek = (viewMode == "week")
+    local isStreak = (viewMode == "streak")
+
+    local headerTotal = ""
+    local navLabel = ""
+    local canGoNext = false
     local bodyNodes
 
-    if isWeek then
+    if isStreak then
+        headerTotal = (trackingStreak > 0) and string.format("%dd", trackingStreak) or "0d"
+        bodyNodes = buildStreakContent(data, now, surfaceVar, onSurface)
+    elseif isWeek then
         local info = tracker.weekInfo(effectiveDay)
         local curWeek = tracker.weekInfo(today)
         local summary = tracker.weekSummary(data, info, now)
@@ -437,10 +595,10 @@ local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSur
 
     local modeChildren = {
         ui.button({
-            key = "mode_day_btn_" .. (isWeek and "off" or "on"),
+            key = "mode_day_btn_" .. (isDay and "on" or "off"),
             text = "Day",
-            variant = (not isWeek) and "primary" or "ghost",
-            selected = not isWeek,
+            variant = isDay and "primary" or "ghost",
+            selected = isDay,
             controlSize = "sm",
             onClick = function()
                 viewMode = "day"
@@ -459,31 +617,36 @@ local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSur
                 render()
             end,
         }),
+        ui.button({
+            key = "mode_streak_btn_" .. (isStreak and "on" or "off"),
+            text = "Streak",
+            variant = isStreak and "primary" or "ghost",
+            selected = isStreak,
+            controlSize = "sm",
+            onClick = function()
+                viewMode = "streak"
+                confirmReset = false
+                render()
+            end,
+        }),
     }
-
-    if hasTargets and streak > 0 then
-        table.insert(modeChildren, ui.label({
-            key = "streak_badge",
-            text = string.format("%dd streak", streak),
-            fontSize = 11,
-            fontWeight = "bold",
-            color = "#e0af68",
-        }))
-    end
 
     local leftChildren = {
         ui.row({ key = "left_mode_row", width = BAR_WIDTH, align = "center", justify = "space_between" }, {
             ui.row({ key = "mode_toggle_row", gap = 4, align = "center" }, modeChildren),
             ui.label({
                 key = "period_total",
-                text = headerTotal,
-                fontSize = 13,
+                text = isStreak and (headerTotal .. " streak") or headerTotal,
+                fontSize = 12.5,
                 fontWeight = "bold",
-                color = onSurface,
+                color = isStreak and "#e0af68" or onSurface,
                 opacity = 0.92,
             }),
         }),
-        ui.row({ key = "left_nav_row", width = BAR_WIDTH, gap = 4, align = "center" }, {
+    }
+
+    if not isStreak then
+        table.insert(leftChildren, ui.row({ key = "left_nav_row", width = BAR_WIDTH, gap = 4, align = "center" }, {
             ui.button({
                 key = "nav_prev_btn",
                 glyph = "chevron-left",
@@ -536,8 +699,8 @@ local function buildLeftColumn(data, effectiveDay, today, now, surfaceVar, onSur
                     render()
                 end,
             }),
-        }),
-    }
+        }))
+    end
 
     for _, node in ipairs(bodyNodes) do
         table.insert(leftChildren, node)

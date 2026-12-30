@@ -638,6 +638,184 @@ function M.globalStreak(data, now)
     return streak, todayMet, true
 end
 
+local function computeStreakFromPredicate(data, now, qualifiesFn)
+    local ts = math.floor(now or os.time())
+    local today = M.dayKey(ts)
+    local todayActive = qualifiesFn(today)
+
+    local current = todayActive and 1 or 0
+    local cursor = M.shiftDay(today, -1)
+    for _ = 1, 3650 do
+        if not qualifiesFn(cursor) then
+            break
+        end
+        current = current + 1
+        cursor = M.shiftDay(cursor, -1)
+    end
+
+    local allDays = {}
+    local seen = {}
+    for day in pairs(data.daily_logs) do
+        if type(day) == "string" and day <= today and not seen[day] then
+            seen[day] = true
+            table.insert(allDays, day)
+        end
+    end
+    if not seen[today] then
+        table.insert(allDays, today)
+    end
+    table.sort(allDays)
+
+    local best = current
+    local run = 0
+    local prevDay = nil
+    for _, day in ipairs(allDays) do
+        if qualifiesFn(day) then
+            if prevDay and M.shiftDay(prevDay, 1) == day then
+                run = run + 1
+            else
+                run = 1
+            end
+            if run > best then
+                best = run
+            end
+            prevDay = day
+        else
+            run = 0
+            prevDay = nil
+        end
+    end
+
+    return current, best, todayActive
+end
+
+-- Per-activity streak: uses target when configured, otherwise any duration > 0 counts.
+function M.activityStreak(data, activityName, now)
+    local target = trim(activityName)
+    if target == "" then
+        return 0, 0, false
+    end
+    local minSec = (type(data.targets) == "table" and tonumber(data.targets[target])) or 0
+    local threshold = (minSec > 0) and math.floor(minSec) or 1
+    return computeStreakFromPredicate(data, now, function(day)
+        local totals = M.totalsForDay(data, day, now)
+        return (totals[target] or 0) >= threshold
+    end)
+end
+
+-- Global tracking streak: any day with total tracked time > 0 counts.
+function M.trackingStreak(data, now)
+    return computeStreakFromPredicate(data, now, function(day)
+        local totals = M.totalsForDay(data, day, now)
+        for _, sec in pairs(totals) do
+            if sec and sec > 0 then
+                return true
+            end
+        end
+        return false
+    end)
+end
+
+-- Builds GitHub-style Mon-Sun x numWeeks heatmap grid data.
+-- activityName == nil or "" means global tracking across all activities.
+function M.heatmapData(data, activityName, numWeeks, now)
+    local ts = math.floor(now or os.time())
+    local today = M.dayKey(ts)
+    local filter = trim(activityName or "")
+    local isAll = (filter == "")
+    local weeksCount = math.max(4, math.floor(numWeeks or 16))
+
+    local curWeek = M.weekInfo(today)
+    local startMonday = M.shiftDay(curWeek.startDay, -(weeksCount - 1) * 7)
+    local targetSec = (not isAll and type(data.targets) == "table" and tonumber(data.targets[filter])) or 0
+
+    local weeks = {}
+    local maxSeconds = 0
+    local activeDays = 0
+
+    for w = 0, weeksCount - 1 do
+        local wStart = M.shiftDay(startMonday, w * 7)
+        local days = {}
+        for d = 0, 6 do
+            local dayKey = M.shiftDay(wStart, d)
+            local isFuture = (dayKey > today)
+            local sec = 0
+            if not isFuture then
+                local totals = M.totalsForDay(data, dayKey, ts)
+                if isAll then
+                    for _, v in pairs(totals) do
+                        if v and v > 0 then
+                            sec = sec + v
+                        end
+                    end
+                else
+                    sec = totals[filter] or 0
+                end
+            end
+            if sec > maxSeconds then
+                maxSeconds = sec
+            end
+            if sec > 0 then
+                activeDays = activeDays + 1
+            end
+            table.insert(days, {
+                day = dayKey,
+                seconds = sec,
+                level = 0,
+                isToday = (dayKey == today),
+                isFuture = isFuture,
+            })
+        end
+        table.insert(weeks, { startDay = wStart, days = days })
+    end
+
+    for _, wk in ipairs(weeks) do
+        for _, cell in ipairs(wk.days) do
+            if cell.seconds > 0 then
+                if targetSec > 0 then
+                    local ratio = cell.seconds / targetSec
+                    if ratio >= 1.5 then
+                        cell.level = 4
+                    elseif ratio >= 1.0 then
+                        cell.level = 3
+                    elseif ratio >= 0.5 then
+                        cell.level = 2
+                    else
+                        cell.level = 1
+                    end
+                else
+                    local ratio = (maxSeconds > 0) and (cell.seconds / maxSeconds) or 0
+                    if ratio > 0.75 then
+                        cell.level = 4
+                    elseif ratio > 0.5 then
+                        cell.level = 3
+                    elseif ratio > 0.25 then
+                        cell.level = 2
+                    else
+                        cell.level = 1
+                    end
+                end
+            end
+        end
+    end
+
+    local currentStreak, bestStreak
+    if isAll then
+        currentStreak, bestStreak = M.trackingStreak(data, ts)
+    else
+        currentStreak, bestStreak = M.activityStreak(data, filter, ts)
+    end
+
+    return {
+        weeks = weeks,
+        maxSeconds = maxSeconds,
+        activeDays = activeDays,
+        currentStreak = currentStreak,
+        bestStreak = bestStreak,
+        filter = isAll and "All" or filter,
+    }
+end
+
 function M.subtractTime(data, activityName, seconds, day)
     local target = trim(activityName)
     local secs = math.floor(tonumber(seconds) or 0)
