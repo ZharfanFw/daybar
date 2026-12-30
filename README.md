@@ -8,6 +8,16 @@ exports (`YYYY-MM-DD.png` / `YYYY-WXX.png`).
 
 ![daybar preview](thumbnail.webp)
 
+## Screenshots
+
+| Daily panel (`Day`) | Exported daily recap (`YYYY-MM-DD.png`) |
+| --- | --- |
+| ![daybar Day panel](docs/day.png) | ![daybar daily export card](docs/export-day.png) |
+
+| Exported weekly recap (`YYYY-WXX.png`) |
+| --- |
+| ![daybar weekly export card](docs/export-week.png) |
+
 ## Plugin
 
 | Field | Value |
