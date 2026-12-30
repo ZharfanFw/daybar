@@ -10,9 +10,13 @@ exports (`YYYY-MM-DD.png` / `YYYY-WXX.png`).
 
 ## Screenshots
 
-| Daily panel (`Day`) | Exported daily recap (`YYYY-MM-DD.png`) |
+| Daily panel (`Day`) | Weekly panel (`Week`) |
 | --- | --- |
-| ![daybar Day panel](docs/day.png) | ![daybar daily export card](docs/export-day.png) |
+| ![daybar Day panel](docs/day.png) | ![daybar Week panel](docs/week.png) |
+
+| Streak heatmap (`Streak`) | Exported daily recap (`YYYY-MM-DD.png`) |
+| --- | --- |
+| ![daybar Streak heatmap](docs/streak.png) | ![daybar daily export card](docs/export-day.png) |
 
 | Exported weekly recap (`YYYY-WXX.png`) |
 | --- |
@@ -58,6 +62,9 @@ noctalia msg plugins enable zharfanfw/daybar
 
 ```sh
 noctalia msg panel-toggle zharfanfw/daybar:panel
+# Or open directly on a specific tab:
+noctalia msg panel-open zharfanfw/daybar:panel week
+noctalia msg panel-open zharfanfw/daybar:panel streak
 ```
 
 Example Niri binding:

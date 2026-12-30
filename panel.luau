@@ -253,7 +253,7 @@ local function buildDayContent(slices, grandTotal, targets, surfaceVar, onSurfac
                     ui.box({ key = "bd_dot_" .. sl.name, width = 8, height = 8, radius = 4, fill = sl.color }),
                     ui.label({ key = "bd_name_" .. sl.name, text = sl.name, fontSize = 12, color = onSurface }),
                 }),
-                ui.row({ key = "bd_rhs_" .. sl.name, gap = 6, align = "center" }, {
+                ui.row({ key = "bd_rhs_" .. sl.name, gap = 10, align = "center" }, {
                     ui.label({
                         key = "bd_dur_" .. sl.name,
                         text = durText,
@@ -1353,12 +1353,15 @@ noctalia.state.watch(tracker.STATE_KEY, function()
     end
 end)
 
-function onOpen(_context)
+function onOpen(context)
     isOpen = true
     lastRenderedSec = -1
     exportStatus = ""
     exportStatusIsError = false
     clearTransientNotices()
+    if context == "day" or context == "week" or context == "streak" then
+        viewMode = context
+    end
     render()
 end
 
