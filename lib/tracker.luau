@@ -910,6 +910,65 @@ function M.addActivity(data, rawName)
     return true
 end
 
+function M.renameActivity(data, oldRawName, newRawName)
+    local oldName = trim(oldRawName)
+    local newName = trim(newRawName)
+    if oldName == "" then
+        return false, "Activity not found"
+    end
+    if newName == "" then
+        return false, "Activity name cannot be empty"
+    end
+    local idx = nil
+    for i, existing in ipairs(data.activities) do
+        if existing == oldName then
+            idx = i
+            break
+        end
+    end
+    if not idx then
+        return false, "Activity not found"
+    end
+    if newName == oldName then
+        return false, "Activity name is unchanged"
+    end
+    local lower = newName:lower()
+    for i, existing in ipairs(data.activities) do
+        if i ~= idx and existing:lower() == lower then
+            return false, "Activity already exists"
+        end
+    end
+
+    data.activities[idx] = newName
+
+    if data.selected_activity == oldName then
+        data.selected_activity = newName
+    end
+
+    if data.active_session and data.active_session.activity == oldName then
+        data.active_session.activity = newName
+    end
+
+    if type(data.targets) == "table" and data.targets[oldName] ~= nil then
+        data.targets[newName] = data.targets[oldName]
+        data.targets[oldName] = nil
+    end
+
+    if type(data.daily_logs) == "table" then
+        for _, entries in pairs(data.daily_logs) do
+            if type(entries) == "table" and entries[oldName] ~= nil then
+                local oldSec = tonumber(entries[oldName]) or 0
+                if oldSec > 0 then
+                    entries[newName] = (tonumber(entries[newName]) or 0) + oldSec
+                end
+                entries[oldName] = nil
+            end
+        end
+    end
+
+    return true
+end
+
 function M.removeActivity(data, rawName, now)
     local target = trim(rawName)
     local idx = nil

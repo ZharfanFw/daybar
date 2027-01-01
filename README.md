@@ -96,6 +96,7 @@ Mod+Shift+T { spawn "noctalia" "msg" "panel-toggle" "zharfanfw/daybar:panel"; }
 | Panel (`panel`) | `+ activity` | Add a new activity (max 8, case-insensitive unique) |
 | Panel (`panel`) | `+ time` | Log manual duration to the selected activity on the viewed day (`45`, `45m`, `55m 39s`, `1h 30m`, `1:30`, `0:55:39`, `90s`) with one-click `Undo` |
 | Panel (`panel`) | `target` | Set optional daily minimum target for the selected activity (`0`/`clear` removes it); used for that activity's streak threshold (otherwise any `> 0s` counts) |
+| Panel (`panel`) | `pencil` | Rename activity inline while keeping its logs, target, streak, and active session intact |
 | Panel (`panel`) | `×` | Remove activity (inline confirmation, commits if active) |
 | Panel (`panel`) | `Auto 23:59` | Toggle automatic nightly + catch-up image export |
 | Panel (`panel`) | `Export day` / `Export week` | Immediately export the viewed day or week recap card |

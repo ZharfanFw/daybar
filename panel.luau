@@ -23,6 +23,8 @@ local exportStatusIsError = false
 local exporting = false
 local confirmDelete = nil
 local confirmReset = false
+local renamingActivity = nil
+local renameText = ""
 local lastManualAdd = nil -- { activity = string, seconds = number, day = string }
 local lastRenderedSec = -1
 
@@ -46,11 +48,45 @@ local function closeInlineInput()
     errorMessage = ""
 end
 
+local function closeRenameInput()
+    renamingActivity = nil
+    renameText = ""
+    errorMessage = ""
+end
+
 local function clearTransientNotices()
     confirmDelete = nil
     confirmReset = false
+    renamingActivity = nil
+    renameText = ""
     errorMessage = ""
     noticeMessage = ""
+end
+
+local function submitRename(oldName, rawNewName)
+    local trimmed = (rawNewName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed == oldName then
+        closeRenameInput()
+        render()
+        return
+    end
+    local ok, err = tracker.apply(function(fresh)
+        return tracker.renameActivity(fresh, oldName, rawNewName)
+    end)
+    if ok then
+        if streakFilter == oldName then
+            streakFilter = trimmed
+        end
+        if lastManualAdd and lastManualAdd.activity == oldName then
+            lastManualAdd.activity = trimmed
+        end
+        noticeMessage = string.format('Renamed "%s" → "%s"', oldName, trimmed)
+        closeRenameInput()
+        inputSeed = inputSeed + 1
+    else
+        errorMessage = err or "Unable to rename activity"
+    end
+    render()
 end
 
 local function submitNewActivity(rawText)
@@ -1055,6 +1091,8 @@ local function buildControls(data, state, active, dayTotals, isPastDay, effectiv
             onClick = function()
                 confirmReset = not confirmReset
                 confirmDelete = nil
+                renamingActivity = nil
+                renameText = ""
                 errorMessage = ""
                 render()
             end,
@@ -1128,6 +1166,46 @@ local function buildActivityList(data, state, active, dayTotals, isPastDay, effe
                     end,
                 }),
             }))
+        elseif renamingActivity == actName then
+            table.insert(rows, ui.row({ key = "act_edit_row_" .. actName, gap = 4, align = "center" }, {
+                ui.box({ key = "act_edit_dot_" .. actName, width = 8, height = 8, radius = 4, fill = dotColor }),
+                ui.input({
+                    key = "act_edit_input_" .. actName .. "_" .. tostring(inputSeed),
+                    value = renameText,
+                    placeholder = "Rename activity...",
+                    flexGrow = 1,
+                    controlSize = "sm",
+                    focus = true,
+                    onChange = function(val)
+                        renameText = val or ""
+                        errorMessage = ""
+                    end,
+                    onSubmit = function(val)
+                        submitRename(actName, val or renameText)
+                    end,
+                }),
+                ui.button({
+                    key = "act_edit_save_" .. actName,
+                    glyph = "check",
+                    variant = "primary",
+                    controlSize = "sm",
+                    tooltip = "Save name",
+                    onClick = function()
+                        submitRename(actName, renameText)
+                    end,
+                }),
+                ui.button({
+                    key = "act_edit_cancel_" .. actName,
+                    glyph = "x",
+                    variant = "ghost",
+                    controlSize = "sm",
+                    tooltip = "Cancel",
+                    onClick = function()
+                        closeRenameInput()
+                        render()
+                    end,
+                }),
+            }))
         else
             local isHighlighted = isRunningThis or isPausedThis or isSelected
             table.insert(rows, ui.row({ key = "act_row_" .. actName, gap = 6, align = "center" }, {
@@ -1151,17 +1229,40 @@ local function buildActivityList(data, state, active, dayTotals, isPastDay, effe
                         render()
                     end,
                 }),
-                ui.button({
-                    key = "act_del_" .. actName,
-                    glyph = "x",
-                    variant = "ghost",
-                    controlSize = "sm",
-                    tooltip = "Remove " .. actName,
-                    onClick = function()
-                        confirmDelete = actName
-                        confirmReset = false
-                        render()
-                    end,
+                ui.row({ key = "act_actions_" .. actName, gap = 2, align = "center" }, {
+                    ui.button({
+                        key = "act_edit_" .. actName,
+                        glyph = "pencil",
+                        variant = "ghost",
+                        controlSize = "sm",
+                        tooltip = "Rename " .. actName,
+                        onClick = function()
+                            closeInlineInput()
+                            confirmDelete = nil
+                            confirmReset = false
+                            noticeMessage = ""
+                            errorMessage = ""
+                            renamingActivity = actName
+                            renameText = actName
+                            inputSeed = inputSeed + 1
+                            render()
+                        end,
+                    }),
+                    ui.button({
+                        key = "act_del_" .. actName,
+                        glyph = "x",
+                        variant = "ghost",
+                        controlSize = "sm",
+                        tooltip = "Remove " .. actName,
+                        onClick = function()
+                            confirmDelete = actName
+                            confirmReset = false
+                            renamingActivity = nil
+                            renameText = ""
+                            errorMessage = ""
+                            render()
+                        end,
+                    }),
                 }),
             }))
         end
@@ -1368,6 +1469,7 @@ end
 function onClose()
     isOpen = false
     closeInlineInput()
+    closeRenameInput()
     exportStatus = ""
     exportStatusIsError = false
     confirmDelete = nil
